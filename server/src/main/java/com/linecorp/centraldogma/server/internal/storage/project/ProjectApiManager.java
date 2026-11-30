@@ -15,6 +15,7 @@
  */
 package com.linecorp.centraldogma.server.internal.storage.project;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static com.linecorp.centraldogma.internal.Util.INTERNAL_PROJECT_PREFIX;
 import static com.linecorp.centraldogma.server.internal.storage.InternalProjectConstants.INTERNAL_PROJECT_XDS;
 import static com.linecorp.centraldogma.server.storage.project.InternalProjectInitializer.INTERNAL_PROJECT_DOGMA;
@@ -103,6 +104,7 @@ public final class ProjectApiManager {
 
     public CompletableFuture<Void> createProject(String projectName, Author author) {
         checkInternalProject(projectName, "create");
+        checkArgument(!"api".equals(projectName), "Cannot create project with reserved name: %s", projectName);
         if (!encryptionStorageManager.enabled()) {
             return commandExecutor.execute(Command.createProject(author, projectName));
         }
