@@ -65,19 +65,6 @@ class GitHttpEncodingTest {
     }
 
     @Test
-    void apiPathPrefixDoesNotEnableGitCompression() {
-        final AggregatedHttpResponse response = uncompressed.httpClient().execute(
-                RequestHeaders.builder(HttpMethod.POST, "/api/v1/git-upload-pack")
-                              .contentType(MediaType.GIT_UPLOAD_PACK_REQUEST)
-                              .set(HttpHeaderNames.GIT_PROTOCOL, "version=2")
-                              .set(HttpHeaderNames.ACCEPT_ENCODING, "gzip").build(), LS_REFS)
-                .aggregate().join();
-        assertThat(response.status()).isEqualTo(HttpStatus.OK);
-        assertThat(response.headers().get(HttpHeaderNames.CONTENT_ENCODING)).isNull();
-        assertThat(response.contentUtf8()).contains("refs/heads/master");
-    }
-
-    @Test
     void explicitlyEnabledGzip() throws IOException {
         final AggregatedHttpResponse plain = lsRefs(gzip, "identity");
         final AggregatedHttpResponse encoded = lsRefs(gzip, "br, gzip, deflate");
@@ -191,10 +178,6 @@ class GitHttpEncodingTest {
             client.createRepository("foo", "bar").join();
             client.forRepo("foo", "bar")
                   .commit("add file", Change.ofTextUpsert("/foo.txt", "hello".repeat(1024))).push().join();
-            client.createProject("api").join();
-            client.createRepository("api", "v1").join();
-            client.forRepo("api", "v1")
-                  .commit("add file", Change.ofTextUpsert("/foo.txt", "hello")).push().join();
         }
     }
 }

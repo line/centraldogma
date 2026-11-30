@@ -1100,13 +1100,8 @@ public class CentralDogma implements AutoCloseable {
         final List<StreamEncoderFactory> gitHttpEncoderFactories = StreamEncoderFactory.all().stream()
                 .filter(factory -> cfg.gitHttpEncodings().contains(factory.encodingHeaderValue()))
                 .collect(toImmutableList());
-        final Function<? super HttpService, EncodingService> gitEncodingDecorator = EncodingService.builder()
-                .encoderFactories(gitHttpEncoderFactories)
-                .encodableContentTypes(MediaType.GIT_UPLOAD_PACK_ADVERTISEMENT,
-                                       MediaType.GIT_UPLOAD_PACK_RESULT)
-                .newDecorator();
         sb.annotatedService()
-          .decorator(authService.andThen(gitEncodingDecorator))
+          .decorator(authService.andThen(contentEncodingDecorator(gitHttpEncoderFactories)))
           .decorator(DecodingService.newDecorator())
           .build(new GitHttpService(projectApiManager));
         sb.annotatedService(API_V0_PATH_PREFIX, new UserService(sessionManager, needsTls, executor,
@@ -1194,15 +1189,26 @@ public class CentralDogma implements AutoCloseable {
         }
     }
 
-    private static Function<? super HttpService, EncodingService> contentEncodingDecorator() {
+    private static Function<? super HttpService, ? extends HttpService> contentEncodingDecorator() {
+        return contentEncodingDecorator(StreamEncoderFactory.all());
+    }
+
+    private static Function<? super HttpService, ? extends HttpService> contentEncodingDecorator(
+            List<StreamEncoderFactory> encoderFactories) {
+        if (encoderFactories.isEmpty()) {
+            return Function.identity();
+        }
         return delegate -> EncodingService
                 .builder()
+                .encoderFactories(encoderFactories)
                 .encodableContentTypes(contentType -> {
                     if ("application".equals(contentType.type())) {
                         final String subtype = contentType.subtype();
                         switch (subtype) {
                             case "json":
                             case "xml":
+                            case "x-git-upload-pack-advertisement":
+                            case "x-git-upload-pack-result":
                                 return true;
                             default:
                                 return subtype.endsWith("+json") ||
