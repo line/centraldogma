@@ -1007,8 +1007,6 @@ public class CentralDogma implements AutoCloseable {
           .dependencyInjector(new ReflectiveDependencyInjector(), false);
 
         // Enable content compression for API responses.
-        final Function<? super HttpService, ? extends HttpService> decorator =
-                authService.andThen(contentEncodingDecorator());
         for (String path : ImmutableList.of(API_V0_PATH_PREFIX, API_V1_PATH_PREFIX)) {
             final DecoratingServiceBindingBuilder decoratorBuilder =
                     sb.routeDecorator().pathPrefix(path);
@@ -1018,7 +1016,7 @@ public class CentralDogma implements AutoCloseable {
             for (Route logoutRoute : LOGOUT_API_ROUTES) {
                 decoratorBuilder.exclude(logoutRoute);
             }
-            decoratorBuilder.build(decorator);
+            decoratorBuilder.build(authService.andThen(contentEncodingDecorator()));
         }
 
         assert statusManager != null;
@@ -1198,8 +1196,7 @@ public class CentralDogma implements AutoCloseable {
         if (encoderFactories.isEmpty()) {
             return Function.identity();
         }
-        return delegate -> EncodingService
-                .builder()
+        return EncodingService.builder()
                 .encoderFactories(encoderFactories)
                 .encodableContentTypes(contentType -> {
                     if ("application".equals(contentType.type())) {
@@ -1217,7 +1214,7 @@ public class CentralDogma implements AutoCloseable {
                     }
                     return false;
                 })
-                .build(delegate);
+                .newDecorator();
     }
 
     private void configureMetrics(ServerBuilder sb, MeterRegistry registry) {
