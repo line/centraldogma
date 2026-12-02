@@ -24,9 +24,12 @@ import java.time.Instant;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 
 import org.jspecify.annotations.Nullable;
+
+import com.google.common.collect.ImmutableSet;
 
 import com.linecorp.centraldogma.common.Author;
 import com.linecorp.centraldogma.common.PermissionException;
@@ -48,6 +51,8 @@ import com.linecorp.centraldogma.server.storage.project.ProjectManager;
  * from unprivileged requests.
  */
 public final class ProjectApiManager {
+
+    private static final Set<String> RESERVED_PROJECT_NAMES = ImmutableSet.of("api");
 
     private final ProjectManager projectManager;
     private final CommandExecutor commandExecutor;
@@ -104,7 +109,8 @@ public final class ProjectApiManager {
 
     public CompletableFuture<Void> createProject(String projectName, Author author) {
         checkInternalProject(projectName, "create");
-        checkArgument(!"api".equals(projectName), "Cannot create project with reserved name: %s", projectName);
+        checkArgument(!RESERVED_PROJECT_NAMES.contains(projectName),
+                      "Cannot create project with reserved name: %s", projectName);
         if (!encryptionStorageManager.enabled()) {
             return commandExecutor.execute(Command.createProject(author, projectName));
         }
