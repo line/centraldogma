@@ -90,8 +90,6 @@ class RateLimiterTest {
             }
             client.createProject("other").join();
             client.createRepository("other", "one").join();
-            client.createProject("api").join();
-            client.createRepository("api", "v1").join();
             for (String project : new String[] { "projectOverride", "repoOverride" }) {
                 client.createProject(project).join();
                 client.createRepository(project, "unlimited").join();
@@ -230,6 +228,10 @@ class RateLimiterTest {
 
     @Test
     void gitPathOverlappingApiPrefixIsNotRateLimited() {
+        // Seed a project created before the name was reserved.
+        dogma.projectManager().create("api", Author.SYSTEM);
+        dogma.client().createRepository("api", "v1").join();
+
         final RequestHeaders headers = RequestHeaders.of(
                 HttpMethod.GET, "/api/v1/info/refs?service=git-upload-pack",
                 HttpHeaderNames.GIT_PROTOCOL, VERSION_2_REQUEST);
