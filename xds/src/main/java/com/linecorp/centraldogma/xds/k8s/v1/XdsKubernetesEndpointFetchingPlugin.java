@@ -15,45 +15,31 @@
  */
 package com.linecorp.centraldogma.xds.k8s.v1;
 
-import static com.linecorp.centraldogma.internal.CredentialUtil.credentialFile;
 import static com.linecorp.centraldogma.server.internal.storage.InternalProjectConstants.INTERNAL_PROJECT_XDS;
 import static io.fabric8.kubernetes.client.Config.KUBERNETES_DISABLE_AUTO_CONFIG_SYSTEM_PROPERTY;
 import static java.util.Objects.requireNonNull;
 
-import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.jspecify.annotations.Nullable;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.base.MoreObjects;
 
 import com.linecorp.armeria.common.util.UnmodifiableFuture;
-import com.linecorp.centraldogma.common.Entry;
-import com.linecorp.centraldogma.internal.Jackson;
 import com.linecorp.centraldogma.server.CentralDogmaConfig;
-import com.linecorp.centraldogma.server.credential.Credential;
-import com.linecorp.centraldogma.server.internal.credential.AccessTokenCredential;
 import com.linecorp.centraldogma.server.plugin.Plugin;
 import com.linecorp.centraldogma.server.plugin.PluginContext;
 import com.linecorp.centraldogma.server.plugin.PluginTarget;
 import com.linecorp.centraldogma.server.storage.project.Project;
 import com.linecorp.centraldogma.server.storage.repository.MetaRepository;
-import com.linecorp.centraldogma.server.storage.repository.RepositoryListener;
-
-import io.fabric8.kubernetes.client.OAuthTokenProvider;
 
 /**
  * A plugin that fetches Kubernetes endpoints from Central Dogma and provides them to the control plane.
  */
 public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
-
-    private static final Logger logger = LoggerFactory.getLogger(XdsKubernetesEndpointFetchingPlugin.class);
-    private static final String CREDENTIALS_PATH_PATTERN =
-            "/credentials/*.json,/repos/*/credentials/*.json";
 
     static {
         System.setProperty(KUBERNETES_DISABLE_AUTO_CONFIG_SYSTEM_PROPERTY, "true");
@@ -62,12 +48,8 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
     @Nullable
     private XdsKubernetesEndpointFetchingService fetchingService;
 
-    private final Map<String, XdsKubernetesOAuthTokenProvider> oauthTokenProviders = new ConcurrentHashMap<>();
-
+    private final XdsCredentials credentials = new XdsCredentials();
     private boolean credentialListenerRegistered;
-
-    private final RepositoryListener credentialListener =
-            RepositoryListener.of(CREDENTIALS_PATH_PATTERN, this::onCredentialsChanged);
 
     @Override
     public PluginTarget target(CentralDogmaConfig config) {
@@ -84,9 +66,19 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
 
         final Project xdsProject = context.projectManager().get(INTERNAL_PROJECT_XDS);
         registerCredentialListener(xdsProject.metaRepo());
+        try {
+            credentials.initialized().get(60, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while loading xDS credentials", e);
+        } catch (ExecutionException e) {
+            throw new IllegalStateException("Failed to load xDS credentials", e);
+        } catch (TimeoutException e) {
+            throw new IllegalStateException("Timed out waiting for initial xDS credentials", e);
+        }
 
         fetchingService = new XdsKubernetesEndpointFetchingService(
-                xdsProject, context.commandExecutor(), context.meterRegistry(), this::oauthTokenProvider);
+                xdsProject, context.commandExecutor(), context.meterRegistry(), credentials);
         fetchingService.start();
         return UnmodifiableFuture.completedFuture(null);
     }
@@ -106,43 +98,12 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
         return getClass();
     }
 
-    OAuthTokenProvider oauthTokenProvider(String credentialName, String token) {
-        return oauthTokenProviders.computeIfAbsent(
-                credentialName, unused -> new XdsKubernetesOAuthTokenProvider(token));
-    }
-
     synchronized void registerCredentialListener(MetaRepository metaRepository) {
         if (!credentialListenerRegistered) {
-            // RepositoryListener has no removal API, so keep one listener for this plugin instance and
-            // share its providers across all endpoint groups.
-            metaRepository.addListener(credentialListener);
+            // RepositoryListener has no removal API, so keep one listener for this plugin instance.
+            metaRepository.addListener(credentials);
             credentialListenerRegistered = true;
         }
-    }
-
-    void onCredentialsChanged(Map<String, Entry<?>> entries) {
-        oauthTokenProviders.forEach((credentialName, tokenProvider) -> {
-            final Entry<?> entry = entries.get(credentialFile(credentialName));
-            if (entry == null) {
-                // The credential was removed. Stop sending its previous token to Kubernetes.
-                tokenProvider.updateToken("");
-                return;
-            }
-
-            try {
-                final Credential credential = Jackson.treeToValue((JsonNode) entry.content(), Credential.class);
-                if (credential instanceof AccessTokenCredential) {
-                    tokenProvider.updateToken(((AccessTokenCredential) credential).accessToken());
-                } else {
-                    logger.warn("The Kubernetes credential is no longer an access token: {}",
-                                credentialName);
-                    tokenProvider.updateToken("");
-                }
-            } catch (Exception e) {
-                logger.warn("Failed to refresh the Kubernetes credential: {}", credentialName, e);
-                tokenProvider.updateToken("");
-            }
-        });
     }
 
     @Override
