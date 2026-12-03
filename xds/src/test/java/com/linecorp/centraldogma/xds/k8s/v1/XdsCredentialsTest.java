@@ -85,7 +85,7 @@ class XdsCredentialsTest {
     }
 
     @Test
-    void resolvesFileTokenOnEachSnapshotUpdate(@TempDir Path tempDir) throws IOException {
+    void resolvesFileTokenOnEachLookup(@TempDir Path tempDir) throws IOException {
         final XdsCredentials credentials = new XdsCredentials();
         final String name = credentialName(INTERNAL_PROJECT_XDS, "my-group", "file-credential");
         final String otherName = credentialName(INTERNAL_PROJECT_XDS, "my-group", "other-credential");
@@ -99,6 +99,8 @@ class XdsCredentialsTest {
         assertThat(credentials.accessToken(name)).isEqualTo("first-token");
 
         Files.writeString(firstTokenFile, "changed-file-token");
+        assertThat(credentials.accessToken(name)).isEqualTo("changed-file-token");
+
         credentials.onUpdate(Map.of(credentialFile(name), entry,
                                     credentialFile(otherName), entry(otherName, "other-token")));
         assertThat(credentials.accessToken(name)).isEqualTo("changed-file-token");
