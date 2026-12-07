@@ -1,0 +1,232 @@
+---
+title: Reading configuration
+description: Read a file at a revision, evaluate JSONPath or merge JSON files.
+---
+
+# Reading configuration
+
+Use `get()` when you need a snapshot. Use a [Watcher](watching.mdx) when your application should
+receive changes after startup. The query determines the type returned in each entry.
+
+| What you need | Query |
+| --- | --- |
+| The original text of a file | `Query.ofText(path)` |
+| A JSON document | `Query.ofJson(path)` |
+| One value or subtree of a JSON document | `Query.ofJsonPath(path, expression)` |
+
+The [quickstart](../quickstart.mdx) creates `/app.json` in the `quickstart/config` repository.
+This example uses JSONPath to read its `enabled` property from a [connected client](connecting.mdx).
+
+```java
+import com.linecorp.centraldogma.common.Query;
+import com.linecorp.centraldogma.common.Revision;
+
+var config = dogma.forRepo("quickstart", "config");
+var enabled = config.file(Query.ofJsonPath("/app.json", "$.enabled"));
+var current = enabled.get().join();
+System.out.printf("r%s enabled=%s%n", current.revision().major(), current.content());
+var first = enabled.get(new Revision(2)).join();
+System.out.println(first.content());
+```
+
+The first lookup reads the current value. The second lookup always reads the value at revision 2
+in this repository, so it still returns `false` after you commit `true`.
+
+To resolve environment-specific values on read, see
+[Rendering templates with file fetch](../templates-variables.mdx#rendering-templates-with-file-fetch).
+
+## Getting a file
+
+Once a client is created, you can get a file from a repository:
+
+```java
+import java.util.concurrent.CompletableFuture;
+import com.linecorp.centraldogma.common.Entry;
+import com.linecorp.centraldogma.common.EntryType;
+import com.linecorp.centraldogma.common.Revision;
+import com.linecorp.centraldogma.common.Query;
+
+CentralDogma dogma = ...;
+CompletableFuture<Entry<String>> future =
+        dogma.getFile("myProj", "myRepo", Revision.HEAD, Query.ofText("/a.txt"));
+
+Entry<String> entry = future.join();
+assert entry.type() == EntryType.TEXT;
+assert entry.content() instanceof String; // Text file's content type is String.
+System.err.println(entry.content());
+```
+
+The `getFile()` call above will fetch the latest revision of `/a.txt` because we specified `Revision.HEAD`
+which is equal to `new Revision(-1)`. If you want to fetch a specific revision, you can specify the revision
+you desire. e.g. `new Revision(42)` or `new Revision(-7)`
+
+:::note
+
+See [Repositories and revisions](../concepts/repositories-and-revisions.mdx#commits-and-revisions)
+for relative revision numbers.
+
+:::
+
+Note that we used `Query.ofText()`, which tells Central Dogma to fetch the textual content. For a JSON file,
+you need to use `Query.ofJson()`:
+
+```java
+import com.fasterxml.jackson.databind.JsonNode;
+
+CentralDogma dogma = ...;
+CompletableFuture<Entry<JsonNode>> future =
+        dogma.getFile("myProj", "myRepo", Revision.HEAD, Query.ofJson("/b.json"));
+```
+
+Did you notice the return type changed slightly? The type parameter of `Entry` is not `String` anymore but
+`JsonNode` (from [Jackson](https://github.com/FasterXML/jackson)), because we know we are fetching a JSON
+file.
+
+Alternatively, you can use `Query.ofJsonPath()` to retrieve the result of JSON path evaluation instead of
+the whole content, which would be useful especially when you are interested only in a certain part of a
+large JSON file:
+
+```java
+CentralDogma dogma = ...;
+CompletableFuture<Entry<JsonNode>> future =
+        dogma.getFile("myProj", "myRepo", Revision.HEAD,
+                      Query.ofJsonPath("/b.json", "$.someValue"));
+```
+
+Central Dogma server will apply the JSON path expression `$.someValue` to the content of `/b.json`
+and return the query result to the client. For example, if `/b.json` contains the following:
+
+```json
+{ "someValue": 42, "otherValue": "foo" }
+```
+
+You would get:
+
+```json
+42
+```
+
+:::note
+
+Central Dogma uses [Jayway's JSON path implementation](https://github.com/json-path/JsonPath).
+Refer to their project page for syntax, example and the list of supported functions.
+
+:::
+
+## Getting a merged file
+
+You can get a merged file from a repository:
+
+```java
+import com.linecorp.centraldogma.common.MergeQuery;
+import com.linecorp.centraldogma.common.MergeSource;
+
+CentralDogma dogma = ...;
+List<MergeSource> mergeSources = Arrays.asList(MergeSource.ofRequired("/a.json"),
+                                               MergeSource.ofRequired("/b.json"),
+                                               MergeSource.ofRequired("/c.json"));
+CompletableFuture<MergedEntry<JsonNode>> future =
+        dogma.mergeFiles("myProj", "myRepo", Revision.HEAD,
+                         MergeQuery.ofJson(mergeSources));
+
+MergedEntry<JsonNode> mergedEntry = future.join();
+assert mergedEntry.type() == EntryType.JSON;
+assert mergedEntry.content() instanceof JsonNode;
+System.err.println(mergedEntry.content());
+```
+
+The `mergeFiles()` call above will retrieve the [MergedEntry](type) which contains a JSON document which
+is the result of merging the files specified in the [MergeQuery](type) sequentially.
+We specified `Revision.HEAD`, so the latest revision of `/a.json`, `/b.json` and `/c.json`
+will be merged. If you want to fetch at the specific revision, you can specify the revision as we
+did in [Getting a file](#getting-a-file).
+
+Only merging JSON files is currently supported. The merge happens traversing children in the JSON object
+recursively. In the merge process, the value is simply replaced by the value who has same property name.
+Let's consider that the contents of the `/a.json`, `/b.json` and `/c.json` are as follows:
+
+`/a.json`
+
+```json
+{
+  "someObject": {
+    "nullInSomeObject": null
+  },
+  "someValue": "foo"
+}
+```
+
+`/b.json`
+
+```json
+{
+  "someObject": {
+    "booleanInSomeObject": true
+  },
+  "someValue": "bar"
+}
+```
+
+`/c.json`
+
+```json
+{
+  "someObject": {
+    "nullInSomeObject": 100
+  }
+}
+```
+
+Then, the content of the merged entry will be:
+
+```json
+{
+  "someObject": {
+    "nullInSomeObject": 100,
+    "booleanInSomeObject": true
+  },
+  "someValue": "bar"
+}
+```
+
+:::note
+
+If corresponding non-null values have different types, the merge fails with a
+[QueryExecutionException](type). A later value can replace a `null` value.
+
+:::
+
+You can mark some files involved in the merge process as optional.
+
+```java
+CentralDogma dogma = ...;
+List<MergeSource> mergeSources = Arrays.asList(MergeSource.ofRequired("/a.json"),
+                                               MergeSource.ofOptional("/b.json"), // <-- It's optional!
+                                               MergeSource.ofRequired("/c.json"));
+CompletableFuture<MergedEntry<JsonNode>> future =
+        dogma.mergeFiles("myProj", "myRepo", Revision.HEAD,
+                         MergeQuery.ofJson(mergeSources));
+```
+
+Note that we used `MergeSource.ofOptional("/b.json")`, which tells to include the `/b.json` file only if it
+exists in the repository. If it does not exist, `/a.json` and `/c.json` will be merged sequentially.
+The files specified as required must exist in the repository.
+You will get an [EntryNotFoundException](type) otherwise.
+You will get the [EntryNotFoundException](type) as well when you specify all of the
+files as optional and none of them exists.
+
+As we used `Query.ofJsonPath()` in [Getting a file](#getting-a-file), you can use `MergeQuery.ofJsonPath()` to
+retrieve the result of JSON path evaluation of the [MergedEntry](type).
+
+```java
+CentralDogma dogma = ...;
+List<MergeSource> mergeSources = Arrays.asList(MergeSource.ofRequired("/a.json"),
+                                               MergeSource.ofOptional("/b.json"),
+                                               MergeSource.ofRequired("/c.json"));
+CompletableFuture<MergedEntry<JsonNode>> future =
+        dogma.mergeFiles("myProj", "myRepo", Revision.HEAD,
+                         MergeQuery.ofJsonPath(mergeSources, "$.someValue"));
+```
+
+Central Dogma server will apply the JSON path expression `$.someValue` to the content of the
+[MergedEntry](type), and return the query result to the client.

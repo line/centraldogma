@@ -11,9 +11,10 @@ so the client is available regardless of your current working directory.
 
 :::note
 
-In this tutorial, we assume your Central Dogma server is running at `localhost:36462`. Unless specified,
-`dogma` will connect to `localhost:36462` by default. Use the `--connect` option to connect to other
-Central Dogma server. e.g. `--connect dogma.example.com:36462`
+These examples assume a local server. If the CLI prompts for an address, enter
+`http://127.0.0.1:36462`. To set the address explicitly, place `--connect` before the
+subcommand, as in `dogma --connect http://127.0.0.1:36462 ls`. See the
+[quickstart](quickstart.mdx) for a local server and a complete example.
 
 :::
 

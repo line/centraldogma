@@ -37,18 +37,29 @@ applications access Central Dogma repositories instead:
 
 ## Setting up a mirror
 
-First, you need to create a credential to access the Git repository. You can create a project-wide credential
-via project settings or a repository-specific credential via repository settings.
+If the Git repository requires authentication, create a credential first. Open **Credentials** in
+project settings to share it across repositories, or open **Credentials** in repository settings
+to use it for one repository.
 
 Currently, you can use SSH key authentication, password-based authentication, or access token-based authentication.
 
 ### Setting up a mirroring task
 
-You can set up a mirroring task via repository settings.
+Open **Repository Settings** for the destination repository with the [Admin role](web-ui/access-control.mdx#repository-roles).
+Select **Mirrors**, then click **New Mirror**.
 
-![Setting up a mirroring task](./_images/mirroring_1.png)
+![The repository's Mirrors tab with the New Mirror button](./_images/web-ui/repository-mirrors.webp)
 
-Here is the properties of the mirroring task:
+To import files from Git, choose **Remote to Central Dogma**. Enter a **Mirror ID**, select the remote
+scheme and fill in the **repo**, **branch** and **path** fields. Select the credential if the remote
+requires one. Use **Local path** to choose where the files will appear in Central Dogma.
+
+![The New Mirror form with the Git repository, branch and destination path fields](./_images/web-ui/new-mirror-form.webp)
+
+Turn on **Enable mirror?** to enable the task, then click **Create a new mirror**. It appears in the
+repository's **Mirrors** table.
+
+The fields below control which files the task imports and when it runs.
 
 - `Mirror ID`
 
@@ -87,13 +98,12 @@ Here is the properties of the mirroring task:
 
   - `branch`
 
-    - the branch name of the remote Git repository. If unspecified, the default branch of the remote
-      Git repository is used.
+    - the source branch. The Web UI starts with `main`. Enter the branch you want to mirror if it
+      has another name.
 
   - `path`
 
-    - the path of the remote Git repository. If unspecified, the whole content of
-      the remote Git repository is mirrored.
+    - the directory in the source repository to mirror. Use `/` to mirror from its root.
 
 - `Credential`
 

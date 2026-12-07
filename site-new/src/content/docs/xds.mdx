@@ -13,7 +13,7 @@ RDS, CDS, EDS and the aggregated ADS.
 
 Because the resources live in ordinary Central Dogma repositories, every change is reviewable, auditable and
 revertible, and you can watch or mirror them just like any other configuration file. This brings the
-[configuration change workflow](mirroring.mdx) and [access control](auth.mdx) you already use for your
+[configuration change workflow](mirroring.mdx) and [access control](web-ui/access-control.mdx) you already use for your
 YAML settings to your Envoy service mesh.
 
 :::note
@@ -90,7 +90,7 @@ messages.
 ![Editing an xDS resource](./_images/xds_3.png)
 
 The _Mirroring_ section configures [mirroring](mirroring.mdx) for the group's backing repository, the
-_Permissions_ section manages [access control](auth.mdx), and the _Credentials_ section holds the credentials
+_Permissions_ section manages [access control](web-ui/access-control.mdx), and the _Credentials_ section holds the credentials
 the group uses for mirroring and for reaching a Kubernetes control plane.
 
 ## Aggregating Kubernetes service endpoints
@@ -195,7 +195,7 @@ it.
 An application identity — together with its access token or mTLS client certificate — is created in the
 Application identities menu. To give it access to a group, register it under that group's _Permissions_
 section, in _Application IDs_, with the desired role; _Permissions_ grants roles to individual users the same
-way. See [authentication and access control](auth.mdx) for the underlying authentication and access-control model.
+way. See [access control](web-ui/access-control.mdx) for the underlying authentication and access-control model.
 
 The _Credentials_ section is unrelated to granting clients access. It holds the credentials the group uses
 itself: to [mirror](mirroring.mdx) its backing repository — with an SSH key, a password or an access token —

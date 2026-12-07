@@ -1,0 +1,92 @@
+---
+title: Watching configuration
+description: Apply configuration changes to a running Java application and handle an unavailable server.
+---
+
+# Watching configuration
+
+A [Watcher](type) loads a value from Central Dogma and observes changes to that value. For example,
+a watch on `$.enabled` waits for that property's value to change. Editing another field leaves
+the observed value unchanged.
+
+```mermaid
+sequenceDiagram
+    participant App as Java watcher
+    participant Dogma as Central Dogma
+    participant UI as Web UI
+    App->>Dogma: Watch the enabled flag
+    Dogma-->>App: Initial value (r2, false)
+    App->>Dogma: Wait for a change after r2
+    UI->>Dogma: Commit enabled = true
+    Dogma-->>App: Updated value (r3, true)
+    App->>Dogma: Wait for a change after r3
+```
+
+See [Watch](../concepts/watch.mdx) for the difference between watching a repository, a file and a
+query result.
+
+## Watch a feature flag
+
+Create `/app.json` using the [quickstart](../quickstart.mdx). The example uses the
+[Central Dogma Java client dependency](connecting.mdx#dependencies).
+
+```java
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.linecorp.centraldogma.client.CentralDogma;
+import com.linecorp.centraldogma.client.Latest;
+import com.linecorp.centraldogma.client.Watcher;
+import com.linecorp.centraldogma.client.armeria.ArmeriaCentralDogmaBuilder;
+import com.linecorp.centraldogma.common.Query;
+
+public final class WatchConfig {
+    public static void main(String[] args) throws Exception {
+        var query = Query.ofJsonPath("/app.json", "$.enabled");
+        try (CentralDogma dogma = new ArmeriaCentralDogmaBuilder().host("127.0.0.1").build();
+             Watcher<JsonNode> watcher = dogma.forRepo("quickstart", "config").watcher(query).start()) {
+            Latest<JsonNode> initial = watcher.awaitInitialValue(20, TimeUnit.SECONDS);
+            var changed = new CountDownLatch(1);
+            System.out.printf("Initial at r%s: %s%n", initial.revision().major(), initial.value());
+            watcher.watch((revision, value) -> {
+                if (!value.equals(initial.value())) {
+                    System.out.printf("Updated at r%s: %s%n", revision.major(), value);
+                    changed.countDown();
+                }
+            });
+            if (!changed.await(2, TimeUnit.MINUTES)) {
+                throw new IllegalStateException("No change received. Commit a new value and run again.");
+            }
+        }
+    }
+}
+```
+
+When it prints the initial value, [edit and commit the file in the Web UI](../web-ui.mdx#edit-and-commit-a-file).
+With a fresh quickstart repository, the output includes the two values below.
+
+```text
+Initial at r2: false
+Updated at r3: true
+```
+
+The example exits after one change. In an application, keep the watcher open for as long as you need
+updates and close it at shutdown. A listener can receive the current value when it is registered,
+so make applying a value safe to repeat.
+
+## Initial value and fallback
+
+Decide whether the application can serve requests before it obtains the first value.
+
+| Startup requirement | API |
+| --- | --- |
+| Configuration is required | Use `awaitInitialValue(timeout, unit)` and surface startup failures. |
+| A default is safe | Use `awaitInitialValue(timeout, unit, fallback)` to handle an initial timeout. |
+| Configuration can arrive after startup | Register a listener and use `latestValue(fallback)` when you need the current value. |
+
+After receiving a value, a watcher keeps its last value while it retries transient failures.
+Pass an executor to `watch(listener, executor)` if the listener may block.
+
+To subscribe to rendered values, see
+[Watching templates with Watcher](../templates-variables.mdx#watching-templates-with-watcher).

@@ -1,0 +1,116 @@
+---
+title: Web UI
+description: Create and edit files, compare revisions and restore a repository in the Central Dogma Web UI.
+---
+
+# Managing configuration in the Web UI
+
+In this walkthrough, you create a repository, commit a JSON feature flag, then compare and restore its revisions.
+
+Open the [local Web UI](http://127.0.0.1:36462/) after starting a server from the [quickstart](quickstart.mdx).
+You can also use your team's Central Dogma server. Sign in if authentication is enabled. To add or edit
+files in an existing repository, you need the [Write role](web-ui/access-control.mdx#repository-roles).
+
+## Create a configuration file
+
+The example uses project `quickstart`, repository `config` and file `/app.json`. If you already
+created the sample with the CLI, open `app.json` and continue with [Edit and commit a file](#edit-and-commit-a-file).
+
+### Create the project
+
+1. Click **New Project** in the top bar.
+2. Enter `quickstart` in **Project name** and click **Create**.
+
+![New Project opens a form with the Project name field and Create button](./_images/web-ui/new-project.webp)
+
+The console opens the `quickstart` project's **Repositories** tab.
+
+### Create the repository
+
+1. In the project, click **New Repository**.
+2. Enter `config` in **Repository name** and click **Create**.
+
+![The New Repository form in quickstart with config entered as the repository name](./_images/web-ui/new-repository.webp)
+
+The console opens the `config` repository. Its initial empty revision is `1`.
+
+### Add the file
+
+1. Click **New File** in the repository.
+2. Enter `app.json` in **Path**. The form supplies the leading slash.
+3. Paste this JSON into **Content**.
+
+```json
+{
+  "enabled": false
+}
+```
+
+![The new-file form with app.json as the path and enabled set to false](./_images/web-ui/new-config-file.webp)
+
+Under **Commit changes**, enter `Add app config` as the summary and click **Commit**.
+
+![The Add app config summary and the Commit button below the editor](./_images/web-ui/commit-new-file.webp)
+
+Select `app.json` in the repository. The file view shows `Revision head (2)` and `"enabled": false`.
+
+![The committed app.json file with enabled false and the revision 2 badge](./_images/web-ui/file-revision-two.webp)
+
+## Edit and commit a file
+
+1. Open `app.json` and click **Edit**.
+2. Change `false` to `true` and open **Preview Changes**.
+3. Check that the red line contains `false` and the green line contains `true`.
+
+![Preview Changes shows the flag changing from false to true](./_images/web-ui/preview-changes.webp)
+
+Below the editor, enter `Enable the feature` in **Commit changes** and click **Commit**.
+The file view now shows `Revision head (3)`. A client [watching the flag](client-java/watching.mdx)
+receives the new value.
+
+## History and revert
+
+From `app.json`, click **config** in the breadcrumbs to return to the repository, then click **History**.
+The repository history shows `3 Enable the feature` above `2 Add app config`.
+To see the history for just this file, use **History** from the file view.
+
+![Repository History shows the initial commit and both app.json changes](./_images/web-ui/repository-history.webp)
+
+### Compare revisions
+
+On the `3 Enable the feature` row, click **Compare**. Enter `2` and press Enter.
+
+![The Compare control on revision 3 with revision 2 entered as the base](./_images/web-ui/choose-base-revision.webp)
+
+The **Changes** page shows **Base** `2` and **From** `3`. In **Split** view, the old value is on the
+left and the new value is on the right.
+
+![Split comparison of revisions 2 and 3 shows enabled false on the left and true on the right](./_images/web-ui/compare-revisions.webp)
+
+### Restore a revision
+
+:::caution
+
+**Revert** restores the entire repository. Use the comparison to check other affected files
+before confirming. To restore just one file, copy its contents from the old revision into a
+new edit and commit it.
+
+:::
+
+1. Return to the repository's **History**.
+2. On the `2 Add app config` row, click **Revert**.
+3. Confirm that the dialog says **Revert to r2?**, then click **Revert**.
+
+![The confirmation dialog shows a rollback from revision 3 to revision 2](./_images/web-ui/revert-confirmation.webp)
+
+History now shows `4 Revert to r2`. Open `app.json` at the repository head and check that its
+value is `false` again. Revision `3` remains in the history.
+
+![Repository History shows the new revert commit at revision 4 above the previous revisions](./_images/web-ui/restored-revision.webp)
+
+## Repository settings
+
+- [Access control](web-ui/access-control.mdx) grants people and applications access to the repository.
+- [Templates and variables](templates-variables.mdx#web-ui) lets you preview a file rendered with variables.
+- [Mirroring](mirroring.mdx#setting-up-a-mirror) brings reviewed Git changes into Central Dogma.
+- [xDS control plane](xds.mdx#managing-xds-resources-with-the-web-ui) manages Envoy configuration resources.

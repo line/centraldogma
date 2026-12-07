@@ -212,8 +212,8 @@ defaults:
   - the replication configuration.
   - `method` (string)
 
-    - the replication method. `NONE` indicates 'standalone mode' without replication. See [Configuring replication](#configuring-replication)
-      to learn how to configure ZooKeeper-based multi-master replication.
+    - the replication method. Use `NONE` for a standalone server. See
+      [Configuring replication](#configuring-replication) for ZooKeeper-based multi-master replication.
 
 - `accessLogFormat` (string)
 
@@ -225,7 +225,7 @@ defaults:
 - `authentication`
 
   - the authentication configuration. If `null`, the authentication is disabled.
-    See [Authentication and access control](auth.mdx) to learn how to configure the authentication layer.
+    See [Server authentication](auth.mdx) to learn how to configure the authentication layer.
 
 - `cors`
 
@@ -326,9 +326,9 @@ check but rejected globally increments repository `passed` and global `rejected`
 
 ## Configuring replication
 
-Central Dogma features multi-master replication which allows a client to push commits to any of the available
-replicas, and thus it’s possible to update the settings of your application even when all replicas but one are
-down. The clients will automatically connect to an available replica.
+With multi-master replication, clients can send writes to any available writable replica. Writes
+require a ZooKeeper quorum. See [Multi-master replication](concepts/replication.mdx)
+for the write path and a three-replica example.
 
 :::note
 
@@ -430,9 +430,8 @@ example shows the configuration of the first replica in a 3-replica cluster:
         If `null` or unspecified, `1` is used by default.
         If `groupId` is `null`, this value will be ignored.
 
-  - It is highly recommended to have more than 3, preferably odd number of, replicas because the consensus
-    algorithm requires more than half of all replicas to agree with each other to function correctly.
-    If you had 2 replicas, losing just one replica would make your cluster stop to function.
+  - For a standard majority quorum, use an odd number of replicas. Three replicas can tolerate one
+    unavailable replica. A two-replica cluster needs both replicas to maintain a quorum.
 
     :::note
 
