@@ -17,7 +17,6 @@
 package com.linecorp.centraldogma.server;
 
 import static com.google.common.base.Preconditions.checkArgument;
-import static com.linecorp.centraldogma.server.CentralDogmaConfig.validateGitHttpEncodings;
 import static com.linecorp.centraldogma.server.auth.AuthConfig.DEFAULT_SESSION_CACHE_SPEC;
 import static com.linecorp.centraldogma.server.auth.AuthConfig.DEFAULT_SESSION_TIMEOUT_MILLIS;
 import static com.linecorp.centraldogma.server.auth.AuthConfig.DEFAULT_SESSION_VALIDATION_SCHEDULE;
@@ -105,7 +104,6 @@ public final class CentralDogmaBuilder {
     private int numRepositoryWorkers = DEFAULT_NUM_REPOSITORY_WORKERS;
     private long maxRemovedRepositoryAgeMillis = DEFAULT_MAX_REMOVED_REPOSITORY_AGE_MILLIS;
     private int repositoryStatsWindowHours;
-    private List<String> gitHttpEncodings = ImmutableList.of();
 
     @Nullable
     private String repositoryCacheSpec = DEFAULT_REPOSITORY_CACHE_SPEC;
@@ -389,25 +387,6 @@ public final class CentralDogmaBuilder {
     }
 
     /**
-     * Sets the HTTP content encodings allowed for Git responses, such as {@code "gzip"}.
-     * HTTP compression is disabled by default. An empty list disables it again.
-     * Encoding names are case-insensitive and must be available in the current runtime.
-     */
-    public CentralDogmaBuilder gitHttpEncodings(String... encodings) {
-        return gitHttpEncodings(ImmutableList.copyOf(requireNonNull(encodings, "encodings")));
-    }
-
-    /**
-     * Sets the HTTP content encodings allowed for Git responses, such as {@code "gzip"}.
-     * HTTP compression is disabled by default. An empty list disables it again.
-     * Encoding names are case-insensitive and must be available in the current runtime.
-     */
-    public CentralDogmaBuilder gitHttpEncodings(Iterable<String> encodings) {
-        gitHttpEncodings = validateGitHttpEncodings(encodings);
-        return this;
-    }
-
-    /**
      * Sets whether administrative web application is enabled or not.
      * If unspecified, the administrative web application is enabled.
      */
@@ -673,7 +652,6 @@ public final class CentralDogmaBuilder {
                                       webAppEnabled, webAppTitle, replicationConfig,
                                       null, accessLogFormat, authCfg,
                                       corsConfig, pluginConfigs, managementConfig, zoneConfig,
-                                      enableThriftService, repositoryStatsWindowHours, rateLimiting,
-                                      gitHttpEncodings);
+                                      enableThriftService, repositoryStatsWindowHours, rateLimiting);
     }
 }

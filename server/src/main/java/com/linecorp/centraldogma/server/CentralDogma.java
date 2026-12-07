@@ -19,7 +19,6 @@ package com.linecorp.centraldogma.server;
 import static com.google.common.base.MoreObjects.firstNonNull;
 import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.base.Strings.isNullOrEmpty;
-import static com.google.common.collect.ImmutableList.toImmutableList;
 import static com.linecorp.centraldogma.internal.api.v1.HttpApiV1Constants.API_V0_PATH_PREFIX;
 import static com.linecorp.centraldogma.internal.api.v1.HttpApiV1Constants.API_V1_PATH_PREFIX;
 import static com.linecorp.centraldogma.internal.api.v1.HttpApiV1Constants.HEALTH_CHECK_PATH;
@@ -90,7 +89,6 @@ import com.linecorp.armeria.common.SessionProtocol;
 import com.linecorp.armeria.common.TlsKeyPair;
 import com.linecorp.armeria.common.TlsProvider;
 import com.linecorp.armeria.common.TlsProviderBuilder;
-import com.linecorp.armeria.common.encoding.StreamEncoderFactory;
 import com.linecorp.armeria.common.metric.MeterIdPrefixFunction;
 import com.linecorp.armeria.common.prometheus.PrometheusMeterRegistries;
 import com.linecorp.armeria.common.util.EventLoopGroups;
@@ -1007,6 +1005,8 @@ public class CentralDogma implements AutoCloseable {
           .dependencyInjector(new ReflectiveDependencyInjector(), false);
 
         // Enable content compression for API responses.
+        final Function<? super HttpService, ? extends HttpService> decorator =
+                authService.andThen(contentEncodingDecorator());
         for (String path : ImmutableList.of(API_V0_PATH_PREFIX, API_V1_PATH_PREFIX)) {
             final DecoratingServiceBindingBuilder decoratorBuilder =
                     sb.routeDecorator().pathPrefix(path);
@@ -1016,7 +1016,7 @@ public class CentralDogma implements AutoCloseable {
             for (Route logoutRoute : LOGOUT_API_ROUTES) {
                 decoratorBuilder.exclude(logoutRoute);
             }
-            decoratorBuilder.build(authService.andThen(contentEncodingDecorator()));
+            decoratorBuilder.build(decorator);
         }
 
         assert statusManager != null;
@@ -1095,11 +1095,8 @@ public class CentralDogma implements AutoCloseable {
             apiV1ServiceBuilder.annotatedService(new KeyManagementService(executor, encryptionStorageManager));
         }
 
-        final List<StreamEncoderFactory> gitHttpEncoderFactories = StreamEncoderFactory.all().stream()
-                .filter(factory -> cfg.gitHttpEncodings().contains(factory.encodingHeaderValue()))
-                .collect(toImmutableList());
         sb.annotatedService()
-          .decorator(authService.andThen(contentEncodingDecorator(gitHttpEncoderFactories)))
+          .decorator(decorator)
           .decorator(DecodingService.newDecorator())
           .build(new GitHttpService(projectApiManager));
         sb.annotatedService(API_V0_PATH_PREFIX, new UserService(sessionManager, needsTls, executor,
@@ -1187,25 +1184,15 @@ public class CentralDogma implements AutoCloseable {
         }
     }
 
-    private static Function<? super HttpService, ? extends HttpService> contentEncodingDecorator() {
-        return contentEncodingDecorator(StreamEncoderFactory.all());
-    }
-
-    private static Function<? super HttpService, ? extends HttpService> contentEncodingDecorator(
-            List<StreamEncoderFactory> encoderFactories) {
-        if (encoderFactories.isEmpty()) {
-            return Function.identity();
-        }
-        return EncodingService.builder()
-                .encoderFactories(encoderFactories)
+    private static Function<? super HttpService, EncodingService> contentEncodingDecorator() {
+        return delegate -> EncodingService
+                .builder()
                 .encodableContentTypes(contentType -> {
                     if ("application".equals(contentType.type())) {
                         final String subtype = contentType.subtype();
                         switch (subtype) {
                             case "json":
                             case "xml":
-                            case "x-git-upload-pack-advertisement":
-                            case "x-git-upload-pack-result":
                                 return true;
                             default:
                                 return subtype.endsWith("+json") ||
@@ -1214,7 +1201,7 @@ public class CentralDogma implements AutoCloseable {
                     }
                     return false;
                 })
-                .newDecorator();
+                .build(delegate);
     }
 
     private void configureMetrics(ServerBuilder sb, MeterRegistry registry) {

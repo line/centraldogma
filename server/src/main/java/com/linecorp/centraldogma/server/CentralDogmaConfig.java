@@ -37,7 +37,6 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Optional;
@@ -76,7 +75,6 @@ import com.google.common.collect.Streams;
 
 import com.linecorp.armeria.common.HttpHeaderNames;
 import com.linecorp.armeria.common.SessionProtocol;
-import com.linecorp.armeria.common.encoding.StreamEncoderFactory;
 import com.linecorp.armeria.server.ClientAddressSource;
 import com.linecorp.armeria.server.ServerPort;
 import com.linecorp.centraldogma.internal.Jackson;
@@ -234,7 +232,6 @@ public final class CentralDogmaConfig {
     private final Integer numRepositoryWorkers;
     private final long maxRemovedRepositoryAgeMillis;
     private final int repositoryStatsWindowHours;
-    private final List<String> gitHttpEncodings;
 
     // Cache
     private final String repositoryCacheSpec;
@@ -308,10 +305,8 @@ public final class CentralDogmaConfig {
             @JsonProperty("zone") @Nullable ZoneConfig zoneConfig,
             @JsonProperty("enableThriftService") @Nullable Boolean enableThriftService,
             @JsonProperty("repositoryStatsWindowHours") @Nullable Integer repositoryStatsWindowHours,
-            @JsonProperty("rateLimiting") @Nullable RateLimitingConfig rateLimiting,
-            @JsonProperty("gitHttpEncodings") @Nullable List<String> gitHttpEncodings) {
+            @JsonProperty("rateLimiting") @Nullable RateLimitingConfig rateLimiting) {
 
-        this.gitHttpEncodings = validateGitHttpEncodings(firstNonNull(gitHttpEncodings, ImmutableList.of()));
         this.dataDir = requireNonNull(dataDir, "dataDir");
         this.ports = ImmutableList.copyOf(requireNonNull(ports, "ports"));
         checkArgument(!ports.isEmpty(), "ports must have at least one port.");
@@ -517,27 +512,6 @@ public final class CentralDogmaConfig {
     @JsonProperty
     public int repositoryStatsWindowHours() {
         return repositoryStatsWindowHours;
-    }
-
-    /**
-     * Returns the HTTP content encodings allowed for Git responses. An empty list disables HTTP compression.
-     */
-    @JsonProperty
-    public List<String> gitHttpEncodings() {
-        return gitHttpEncodings;
-    }
-
-    static List<String> validateGitHttpEncodings(Iterable<String> encodings) {
-        requireNonNull(encodings, "gitHttpEncodings");
-        final ImmutableSet<String> available = StreamEncoderFactory.all().stream()
-                .map(StreamEncoderFactory::encodingHeaderValue).collect(ImmutableSet.toImmutableSet());
-        final ImmutableSet.Builder<String> normalized = ImmutableSet.builder();
-        for (String encoding : encodings) {
-            final String name = requireNonNull(encoding, "gitHttpEncodings element").toLowerCase(Locale.ROOT);
-            checkArgument(available.contains(name), "gitHttpEncodings: %s (available: %s)", name, available);
-            normalized.add(name);
-        }
-        return normalized.build().asList();
     }
 
     /**

@@ -21,9 +21,12 @@ import static com.linecorp.centraldogma.testing.internal.auth.TestAuthMessageUti
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.eclipse.jgit.transport.GitProtocolConstants.VERSION_2_REQUEST;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.zip.GZIPOutputStream;
 
 import org.eclipse.jgit.api.CloneCommand;
 import org.eclipse.jgit.api.FetchCommand;
@@ -49,6 +52,7 @@ import com.google.common.collect.Iterables;
 
 import com.linecorp.armeria.client.WebClient;
 import com.linecorp.armeria.common.AggregatedHttpResponse;
+import com.linecorp.armeria.common.HttpData;
 import com.linecorp.armeria.common.HttpHeaderNames;
 import com.linecorp.armeria.common.HttpMethod;
 import com.linecorp.armeria.common.HttpStatus;
@@ -107,10 +111,12 @@ class GitHttpServiceTest {
         final RequestHeaders headers =
                 RequestHeaders.of(HttpMethod.GET, "/foo/" + repoName + "/info/refs?service=git-upload-pack",
                                   HttpHeaderNames.GIT_PROTOCOL, VERSION_2_REQUEST,
-                                  HttpHeaderNames.AUTHORIZATION, basicAuthToken);
+                                  HttpHeaderNames.AUTHORIZATION, basicAuthToken,
+                                  HttpHeaderNames.ACCEPT_ENCODING, "gzip");
         final AggregatedHttpResponse res = dogma.httpClient().execute(headers).aggregate().join();
         assertThat(res.status()).isSameAs(HttpStatus.OK);
         assertThat(res.headers().contentType()).isSameAs(MediaType.GIT_UPLOAD_PACK_ADVERTISEMENT);
+        assertThat(res.headers().get(HttpHeaderNames.CONTENT_ENCODING)).isNull();
         assertThat(res.headers().get(HttpHeaderNames.CACHE_CONTROL))
                 .isEqualTo(ServerCacheControl.REVALIDATED.asHeaderValue());
         assertThat(res.contentUtf8()).isEqualTo("001e# service=git-upload-pack\n0000" +
@@ -171,9 +177,14 @@ class GitHttpServiceTest {
         // same oid
         assertThat(headLineSplit.get(0).substring(4)).isEqualTo(masterLineSplit.get(0).substring(4));
 
-        res = dogma.httpClient().execute(headers, fetchCommand(headLineSplit.get(0).substring(4), shallow))
+        final RequestHeaders fetchHeaders = headers.toBuilder()
+                                                   .set(HttpHeaderNames.ACCEPT_ENCODING, "gzip")
+                                                   .build();
+        res = dogma.httpClient().execute(fetchHeaders, fetchCommand(headLineSplit.get(0).substring(4), shallow))
                    .aggregate().join();
+        assertThat(res.status()).isSameAs(HttpStatus.OK);
         assertThat(res.headers().contentType()).isSameAs(MediaType.GIT_UPLOAD_PACK_RESULT);
+        assertThat(res.headers().get(HttpHeaderNames.CONTENT_ENCODING)).isNull();
         assertThat(res.headers().get(HttpHeaderNames.CACHE_CONTROL))
                 .isEqualTo(ServerCacheControl.REVALIDATED.asHeaderValue());
         final String[] contents = res.contentUtf8().split("\n");
@@ -186,6 +197,25 @@ class GitHttpServiceTest {
             // We will verify the contents under the gitClone test so just check the packfile.
             assertThat(contents[0].trim()).isEqualTo("000dpackfile");
         }
+    }
+
+    @Test
+    void acceptsCompressedGitUploadPackRequest() throws IOException {
+        final ByteArrayOutputStream body = new ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(body)) {
+            out.write(lsRefsCommand().getBytes(StandardCharsets.UTF_8));
+        }
+        final RequestHeaders headers =
+                RequestHeaders.of(HttpMethod.POST, "/foo/bar.git/git-upload-pack",
+                                  HttpHeaderNames.CONTENT_TYPE, MediaType.GIT_UPLOAD_PACK_REQUEST,
+                                  HttpHeaderNames.GIT_PROTOCOL, VERSION_2_REQUEST,
+                                  HttpHeaderNames.AUTHORIZATION, basicAuthToken,
+                                  HttpHeaderNames.CONTENT_ENCODING, "gzip");
+        final AggregatedHttpResponse res =
+                dogma.httpClient().execute(headers, HttpData.wrap(body.toByteArray())).aggregate().join();
+        assertThat(res.status()).isSameAs(HttpStatus.OK);
+        assertThat(res.headers().contentType()).isSameAs(MediaType.GIT_UPLOAD_PACK_RESULT);
+        assertThat(res.contentUtf8()).contains("refs/heads/master");
     }
 
     @Test

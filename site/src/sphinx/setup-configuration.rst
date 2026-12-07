@@ -35,7 +35,6 @@ defaults:
       "maxRemovedRepositoryAgeMillis": null,
       "repositoryCacheSpec": "maximumWeight=134217728,expireAfterAccess=5m",
       "rateLimiting": {},
-      "gitHttpEncodings": [],
       "webAppEnabled": true,
       "webAppTitle": null,
       "gracefulShutdownTimeout": {
@@ -164,22 +163,6 @@ Core properties
   - the global and ordered repository limits for content pushes and reverts on each server.
     Defaults to ``{}`` (disabled).
     See :ref:`rate-limiting`.
-
-- ``gitHttpEncodings`` (array of strings)
-
-  - the HTTP content encodings allowed for Git responses over HTTP and HTTPS.
-    Defaults to ``[]`` (disabled). Omitting the property or setting it to ``null`` also disables compression.
-    Set ``"gitHttpEncodings": ["gzip"]`` to enable gzip when the client accepts it.
-  - encoding names are case-insensitive. Unknown or unavailable encodings are rejected when loading the configuration.
-    Supported names:
-
-    - ``gzip``
-    - ``deflate``
-    - ``x-snappy-framed``
-    - ``br`` (requires Brotli support at runtime)
-
-  - Git pack data is already compressed. HTTP response compression now requires explicit configuration.
-    This setting does not change REST API compression or Git request decompression.
 
 - ``webAppEnabled`` (boolean)
 
