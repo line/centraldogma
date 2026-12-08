@@ -32,6 +32,12 @@ $ bin/startup
 Started up centraldogma successfully: <pid>
 <Open http://127.0.0.1:36462/ in your browser for administrative console.>`}</CodeBlock>
 
+If a launcher reports `Permission denied`, restore the executable permissions from the distribution directory.
+
+```bash
+chmod +x bin/startup bin/shutdown bin/dogma bin/native/dogma.*
+```
+
 To stop the server, use the `bin/shutdown` script:
 
 ```shell

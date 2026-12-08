@@ -1,0 +1,181 @@
+---
+title: Spring Boot client starter
+description: Configure and inject a Central Dogma client to read and watch settings in Spring Boot.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import { release } from '@site/src/version';
+
+# Spring Boot client starter
+
+The starter creates a [com.linecorp.centraldogma.client.CentralDogma](type) bean that you can inject
+into your application to read, watch or write repository files. If your application gets its Spring
+properties from Config Server, see [Spring Cloud Config](spring-cloud-config.mdx).
+
+## Starter dependency
+
+Choose the starter for your Spring Boot version.
+
+| Spring Boot | Starter artifact | Java |
+| --- | --- | --- |
+| 4 | `centraldogma-client-spring-boot4-starter` | 17 or later |
+| 3 | `centraldogma-client-spring-boot3-starter` | 17 or later |
+| 2 | `centraldogma-client-spring-boot2-starter` | 11 or later |
+
+Add the matching dependency to your Spring Boot project. These examples use Spring Boot 3.
+
+**Gradle**
+
+<CodeBlock language="groovy">{`dependencies {
+    implementation 'com.linecorp.centraldogma:centraldogma-client-spring-boot3-starter:${release}'
+}`}</CodeBlock>
+
+**Maven**
+
+<CodeBlock language="xml">{`<dependencies>
+  <dependency>
+    <groupId>com.linecorp.centraldogma</groupId>
+    <artifactId>centraldogma-client-spring-boot3-starter</artifactId>
+    <version>${release}</version>
+  </dependency>
+</dependencies>`}</CodeBlock>
+
+### Netty version
+
+If Spring Boot manages Netty in your build, select the Netty version required by your
+Central Dogma release's Armeria dependency. Central Dogma 0.89.0 uses Netty
+`4.2.19.Final`. For example, Spring Boot 3.5.8 manages Netty 4.1 by default.
+
+With the Spring Boot Maven parent, add this property to your `pom.xml`.
+
+```xml
+<properties>
+  <netty.version>4.2.19.Final</netty.version>
+</properties>
+```
+
+With Gradle and the Spring dependency management plugin, set `ext['netty.version'] = '4.2.19.Final'`.
+
+## Server connection
+
+### Local server
+
+Follow the [quickstart](../quickstart.mdx#commit-the-first-file) to create `/app.json` in
+`quickstart/config`. Add this configuration to `src/main/resources/application.yml`.
+
+```yaml
+centraldogma:
+  hosts:
+    - 127.0.0.1:36462
+```
+
+### Authenticated server
+
+Use TLS and provide an application token with [Read access](../web-ui/access-control.mdx#grant-access-to-the-repository)
+to your repository. Supply it through the `DOGMA_TOKEN` environment variable.
+
+```yaml
+centraldogma:
+  hosts:
+    - replica1.example.com:443
+    - replica2.example.com:443
+  access-token: ${DOGMA_TOKEN}
+  use-tls: true
+```
+
+### Client profiles
+
+For a named group of endpoints, replace `hosts` with the `profile` option.
+
+```yaml
+centraldogma:
+  profile: release
+  access-token: ${DOGMA_TOKEN}
+  use-tls: true
+```
+
+The `release` profile needs HTTPS endpoints when TLS is enabled. See
+[Using client profiles](connecting.mdx#using-client-profiles) for the classpath file format. If
+you omit both `hosts` and `profile`, the starter selects the last active Spring Boot profile that
+matches a Central Dogma profile with endpoints for the selected protocol.
+
+## Read a setting at startup
+
+Create `src/main/java/example/ConfigApp.java`. If you already have a `@SpringBootApplication`
+class, add the bean and its imports to that class.
+
+```java
+package example;
+
+import java.util.concurrent.TimeUnit;
+
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.context.annotation.Bean;
+
+import com.linecorp.centraldogma.client.CentralDogma;
+import com.linecorp.centraldogma.common.Query;
+
+@SpringBootApplication
+public class ConfigApp {
+    public static void main(String[] args) {
+        SpringApplication.run(ConfigApp.class, args);
+    }
+
+    @Bean
+    CommandLineRunner readFeatureFlag(CentralDogma dogma) {
+        return args -> {
+            var flag = dogma.forRepo("quickstart", "config")
+                            .file(Query.ofJsonPath("/app.json", "$.enabled"))
+                            .get()
+                            .get(10, TimeUnit.SECONDS);
+            System.out.printf("enabled = %s (revision %d)%n", flag.content(), flag.revision().major());
+        };
+    }
+}
+```
+
+With the initial quickstart file, the application prints `enabled = false (revision 2)`.
+
+## Watch changes in a running application
+
+Add this bean to your application configuration when the setting should update while the
+application runs. It logs the values the watcher receives, including the initial value when
+available. Spring closes the watcher when the application context shuts down.
+
+```java
+import org.springframework.context.annotation.Bean;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.linecorp.centraldogma.client.CentralDogma;
+import com.linecorp.centraldogma.client.Watcher;
+import com.linecorp.centraldogma.common.Query;
+
+// Add this method inside your configuration class.
+@Bean(destroyMethod = "close")
+Watcher<JsonNode> featureFlagWatcher(CentralDogma dogma) {
+    var watcher = dogma.forRepo("quickstart", "config")
+                       .watcher(Query.ofJsonPath("/app.json", "$.enabled"))
+                       .start();
+    watcher.watch((revision, value) ->
+            System.out.printf("enabled = %s (revision %d)%n", value, revision.major()));
+    return watcher;
+}
+```
+
+With the application running, [commit `{"enabled": true}` in the Web UI](../web-ui.mdx#edit-and-commit-a-file).
+The watcher logs the new value and revision. See [Watching configuration](watching.mdx#initial-value-and-fallback)
+to choose how the application handles the first value and temporary server failures.
+
+## Startup and health checks
+
+| Setting | Effect |
+| --- | --- |
+| `initialization-timeout-millis` | Waits for an endpoint before returning the client bean. Defaults to `15000`. Startup fails if no endpoint becomes ready in time. |
+| `health-check-interval-millis` | Sets the interval between endpoint health checks. Set it to `0` to disable those checks. |
+
+An initialization timeout of `0` returns the client bean immediately. Use this when the application
+can start while Central Dogma is unavailable and can handle the first read asynchronously.
+The timeout governs endpoint readiness. A repository read or a watcher still needs its own
+startup policy.

@@ -1,0 +1,97 @@
+---
+title: Access control
+description: Grant project membership and repository roles to people and application identities.
+---
+
+# Access control
+
+Use project membership to manage who belongs to a project. Use repository roles to decide what a
+person or application can do in a specific repository. Sign in to a server with
+[authentication](../auth.mdx) configured.
+
+The examples use project `quickstart` and repository `config` from the [Web UI walkthrough](../web-ui.mdx).
+Use a project and repository that you administer when following these steps.
+
+## Project membership
+
+A project owner can add people in **Members** and applications in **App Identities**.
+
+| Project role | What it grants |
+| --- | --- |
+| Owner | Manage the project, including membership and repository creation. |
+| Member | Belong to the project and receive the default repository role configured for members. |
+| Guest | Receive the default repository role configured for non-members. |
+
+### Add a member
+
+1. Open the project and click **Project Settings**.
+2. Select **Members**, then click **Add Member**.
+3. Enter the person's **Login ID**, choose **Member** and click **Add**.
+
+![The project's Members tab and the Add Member form with Login ID and role choices](../_images/web-ui/add-project-member.webp)
+
+Check the login ID and role in the confirmation dialog, then click **Add** again.
+The person's login appears in the **Members** table with the **MEMBER** badge.
+
+![The Members table shows the sample reviewer login with a Member badge](../_images/web-ui/project-member-added.webp)
+
+## Repository roles
+
+Open the repository and click **Repository Settings**. On the **Roles** tab, a repository
+administrator can set default access for project members and guests.
+
+![The repository Roles tab shows Write for members and Forbidden for guests](../_images/web-ui/repository-role-defaults.webp)
+
+Use **Users** to assign a repository role to a person or **App Identities** to assign one to an
+application. Central Dogma grants the higher of the assigned and inherited roles. Project owners
+have repository Admin access.
+
+| Repository role | What it grants |
+| --- | --- |
+| Read | Read configuration and watch for changes. |
+| Write | Read and commit changes. |
+| Admin | Read, write and manage the repository, including its settings. |
+
+For a read-only application, assign **Read** on the repository it uses and check that its
+project role grants no higher permissions.
+
+## Application identities
+
+### Create a token
+
+1. Open **Settings** in the top bar and select **Application Identities**.
+2. Click **New App Identity** and select **Token**.
+3. Enter an **Application ID** such as `checkout-service` and click **Create**.
+
+![The New App Identity form with Token selected and checkout-service entered as the application ID](../_images/web-ui/new-app-identity.webp)
+
+Save the generated token in your application's secret store before dismissing the dialog with **OK**.
+The console displays the token when it is created.
+
+### Grant access to the repository
+
+1. Open **Repository Settings** for `config` and select **App Identities**.
+2. Click **New App Identity Role**, select `checkout-service` and choose **Read**.
+3. Click **Save changes**, then click **Add** in the confirmation dialog.
+
+![The repository role form with checkout-service selected and Read checked](../_images/web-ui/grant-application-read.webp)
+
+The repository's **App Identities** table shows `checkout-service` with the **READ** badge.
+
+![The repository App Identities table shows checkout-service with the Read role](../_images/web-ui/application-read-granted.webp)
+
+Use the token with the [Java client](../client-java/connecting.mdx#specifying-an-access-token)
+or as the Git HTTP password for [Spring Cloud Config](../client-java/spring-cloud-config.mdx).
+For HTTP `401`, check the token and whether it is active. For HTTP `403`, check the identity's
+effective role on the repository named in the request.
+
+### Token rotation
+
+The identity's creator or a system administrator can rotate a token while retaining its roles.
+
+1. Deactivate the identity's token. Revocation may take a short time to propagate to the authorization caches.
+2. Select **Regenerate secret** and store the new token in the application's secret store.
+3. Update the clients and activate the identity's token again.
+
+Choose a user-level identity for repository access. Only a system administrator can create a
+system administrator-level identity.

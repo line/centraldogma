@@ -1,0 +1,34 @@
+---
+title: Multi-master replication
+description: Understand how Central Dogma replicas coordinate writes and replay changes.
+---
+
+# Multi-master replication
+
+A standalone server stores its repositories locally. In a replicated deployment, each replica keeps a
+local copy and uses the embedded ZooKeeper ensemble to coordinate writes and replicate commands.
+
+```mermaid
+sequenceDiagram
+    participant Client
+    participant A as Receiving replica
+    participant ZK as ZooKeeper quorum
+    participant B as Other replica
+    Client->>A: Commit a change
+    A->>ZK: Coordinate and record the write
+    B->>ZK: Read the new log entry
+    B->>B: Replay the command locally
+```
+
+## ZooKeeper quorum
+
+Clients can send writes to any writable replica. With a standard majority quorum, a three-replica
+deployment needs two ZooKeeper peers to keep processing writes. A reachable Central Dogma endpoint
+alone does not ensure a writable cluster.
+
+## Replication lag
+
+Replicas apply remote commands as they catch up. Reads from different replicas can temporarily
+return different revisions. When diagnosing a recent configuration change, compare the revisions
+reported by the replica that accepted the write and the replica your client is using.
+See [Configuring replication](../setup-configuration.mdx#configuring-replication).

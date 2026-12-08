@@ -4,9 +4,6 @@ description: Central Dogma is an open-source highly-available version-controlled
 slug: /
 ---
 
-import CodeBlock from '@theme/CodeBlock';
-import { release, downloadUrl } from '@site/src/version';
-
 # Welcome to Central Dogma
 
 _Central Dogma_ is an open-source highly-available version-controlled service configuration repository based on
@@ -15,10 +12,24 @@ Git, ZooKeeper and HTTP/2. With Central Dogma, you can:
 - Store your configuration files such as `.json`, `.yaml` and `.xml` into a centralized, multi-master
   replicated, version-controlled repository.
 - Retrieve your configuration using RESTful API, Java library and command-line client.
-- Let your servers get notified immediately when the configuration files are updated and the new settings are
-  applied without server restarts.
+- Watch configuration changes and apply the new settings without restarting your application.
 - Send a pull request for configuration changes and get it reviewed and merged by teammates;
   much less chance of making a bad configuration change!
+
+## Get started
+
+[Quickstart](quickstart.mdx) runs a local server and follows a configuration change from the Web UI to the CLI.
+
+## Documentation
+
+| Section | What you can do |
+| --- | --- |
+| [Concepts](concepts.mdx) | Understand repositories, revisions, watches and what replication guarantees. |
+| [Server Configuration](/category/setting-up) | Install a server and configure replication, authentication or encryption. |
+| [Web UI](web-ui.mdx) | Edit files, compare revisions, manage access and configure mirrors. |
+| [Java client library](client-java.mdx) | Read and watch settings in a Java or Spring Boot application. |
+| [Command-line client](client-cli.mdx) | Read, edit and watch configuration from a terminal. |
+| [Spring Cloud Config](client-java/spring-cloud-config.mdx) | Serve repository files through Config Server. |
 
 ## Want a quick tour?
 
@@ -32,21 +43,6 @@ Check out [the introductory slides](https://speakerdeck.com/trustin/central-dogm
   style={{ border: 0, maxWidth: '100%', marginBottom: '1em' }}
   allowFullScreen
 />
-
-## Give it a try!
-
-<a href={downloadUrl}>Download</a> now and give it a try ([Java](https://adoptopenjdk.net/) required):
-
-<CodeBlock language="shell">{`$ tar zxvf centraldogma-${release}.tgz
-$ cd centraldogma-${release}/
-$ bin/startup
-<Open http://127.0.0.1:36462/ in your browser for administrative console.>`}</CodeBlock>
-
-Using Docker? Launch our image at [Github Packages registry](https://github.com/line/centraldogma/pkgs/container/centraldogma):
-
-```shell
-$ docker run -p 36462:36462 ghcr.io/line/centraldogma
-```
 
 ## Repository service for textual configuration
 
@@ -82,7 +78,7 @@ $ docker run -p 36462:36462 ghcr.io/line/centraldogma
 
 - Pluggable authentication layer
 - Role-based per-repository permissions
-- See [Authentication and access control](auth.mdx) for more information.
+- See [Access control](web-ui/access-control.mdx) for more information.
 
 ## Automated mirroring from an external Git repository
 

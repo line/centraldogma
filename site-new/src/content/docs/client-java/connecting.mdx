@@ -1,0 +1,264 @@
+---
+title: Connecting to Central Dogma
+description: Install the Java client and configure authentication and endpoint discovery.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import { release } from '@site/src/version';
+
+# Connecting to Central Dogma
+
+Create one client for your application and close it at shutdown. Use the local address for the [quickstart](../quickstart.mdx).
+
+## Dependencies
+
+Gradle:
+
+<CodeBlock language="groovy">{`dependencies {
+    implementation 'com.linecorp.centraldogma:centraldogma-client-armeria:${release}'
+}`}</CodeBlock>
+
+For a new Maven project, save this as `pom.xml` at the project root.
+
+<CodeBlock language="xml">{`<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>example</groupId>
+  <artifactId>dogma-quickstart</artifactId>
+  <version>1.0</version>
+  <properties>
+    <maven.compiler.release>11</maven.compiler.release>
+  </properties>
+  <dependencies>
+    <dependency>
+      <groupId>com.linecorp.centraldogma</groupId>
+      <artifactId>centraldogma-client-armeria</artifactId>
+      <version>${release}</version>
+    </dependency>
+  </dependencies>
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-compiler-plugin</artifactId>
+        <version>3.13.0</version>
+      </plugin>
+    </plugins>
+  </build>
+</project>`}</CodeBlock>
+
+## Creating a client
+
+First, we should create a new instance of [com.linecorp.centraldogma.client.CentralDogma](type):
+
+```java
+import com.linecorp.centraldogma.client.CentralDogma;
+import com.linecorp.centraldogma.client.armeria.ArmeriaCentralDogmaBuilder;
+
+// The default port 36462 is used if unspecified.
+CentralDogma dogma = new ArmeriaCentralDogmaBuilder()
+        .host("127.0.0.1")
+        .build();
+// You can specify an alternative port or enable TLS as well.
+// When TLS is enabled, the default port 443 is used if unspecified.
+CentralDogma dogma2 = new ArmeriaCentralDogmaBuilder()
+        .useTls()                   // Enable TLS.
+        .host("example.com", 8443)  // Use port 8443.
+        .build();
+```
+
+:::note
+
+Internally, the client uses [Armeria](https://line.github.io/armeria/) as its networking layer. You may want to customize the client
+settings, such as specifying alternative Armeria `ClientFactory` or configuring Armeria `ClientBuilder`.
+
+:::
+
+## Specifying an access token
+
+For a server with authentication enabled, use an application token. Give the application identity
+the repository role it needs and load the token from the environment.
+
+```java
+CentralDogma dogma = new ArmeriaCentralDogmaBuilder()
+        .useTls()
+        .host("dogma.example.com")
+        .accessToken(System.getenv("DOGMA_TOKEN"))
+        .build();
+```
+
+:::note
+
+See [Access control](../web-ui/access-control.mdx) to create a token and grant repository access.
+
+:::
+
+## Specifying multiple hosts
+
+You can also specify more than one host using the `host()` method:
+
+```java
+import com.linecorp.centraldogma.client.armeria.ArmeriaCentralDogmaBuilder;
+
+ArmeriaCentralDogmaBuilder builder = new ArmeriaCentralDogmaBuilder();
+// The default port 36462 is used if unspecified.
+builder.host("replica1.example.com");
+// You can specify an alternative port number.
+builder.host("replica2.example.com", 1234);
+CentralDogma dogma = builder.build();
+```
+
+## Using client profiles
+
+Use `ArmeriaCentralDogmaBuilder.profile(String...)` to select a named set of endpoints.
+The builder reads both `centraldogma-profiles-test.json` and `centraldogma-profiles.json`
+from the classpath. For duplicate names, it chooses the higher priority. For equal priorities,
+it keeps the first profile it loaded, checking the test filename first.
+
+```java
+ArmeriaCentralDogmaBuilder builder = new ArmeriaCentralDogmaBuilder();
+// Selects the profile named 'beta'.
+builder.profile("beta");
+CentralDogma dogma = builder.build();
+```
+
+The following example `centraldogma-profiles.json` contains two profiles, `beta` and `release`, and
+they contain two replicas, `replica{1,2}.beta.example.com` and `replica{1,2}.release.example.com`
+respectively. The replicas in the `release` profile support both `http` and `https` whereas
+the replicas in the `beta` profile support `http` only:
+
+```json
+[ {
+  "name": "beta",
+  "priority": 0,
+  "hosts": [ {
+    "host": "replica1.beta.example.com",
+    "protocol": "http",
+    "port": 36462
+  }, {
+    "host": "replica2.beta.example.com",
+    "protocol": "http",
+    "port": 36462
+  } ]
+}, {
+  "name": "release",
+  "priority": 0,
+  "hosts": [ {
+    "host": "replica1.release.example.com",
+    "protocol": "http",
+    "port": 36462
+  }, {
+    "host": "replica1.release.example.com",
+    "protocol": "https",
+    "port": 8443
+  }, {
+    "host": "replica2.release.example.com",
+    "protocol": "http",
+    "port": 36462
+  }, {
+    "host": "replica2.release.example.com",
+    "protocol": "https",
+    "port": 8443
+  } ]
+} ]
+```
+
+:::tip
+
+Use [the JSON schema](/schema-centraldogma-profiles.json) to validate your
+`centraldogma-profiles.json` file.
+
+:::
+
+You may want to archive this file into a JAR file and distribute it as the *official* client profiles via
+a Maven repository, so that your users get the up-to-date host list easily. For example, a user could put
+`centraldogma-profiles-1.0.jar` into his or her class path:
+
+```shell
+$ cat centraldogma-profiles.json
+[ { "name": "beta",    "priority": 0, "hosts": [ ... ] },
+  { "name": "release", "priority": 0, "hosts": [ ... ] } ]
+$ jar cvf centraldogma-profiles-1.0.jar centraldogma-profiles.json
+added manifest
+adding: centraldogma-profiles.json
+```
+
+### Custom client profiles
+
+A user can add his or her own custom client profiles other than the official ones by adding more
+`centraldogma-profiles.json` files to the class path. The following example adds a custom profile called
+`localtest`:
+
+```json
+[ {
+  "name": "localtest",
+  "hosts": [ {
+    "host": "127.0.0.1",
+    "protocol": "http",
+    "port": 36462
+  } ]
+} ]
+```
+
+A user can also override the official profile provided by an administrator by specifying a higher priority.
+For example, you can override the `beta` profile using priority `100` which is higher than the default
+priority of `0`:
+
+```json
+[ {
+  "name": "beta",
+  "priority": 100,
+  "hosts": [ {
+    "host": "replica1.alternative-beta.example.com",
+    "protocol": "http",
+    "port": 36462
+  }, {
+    "host": "replica2.alternative-beta.example.com",
+    "protocol": "http",
+    "port": 36462
+  } ]
+} ]
+```
+
+Note that other profiles such as `release` are still loaded from the `centraldogma-profiles.json` distributed by
+the administrator.
+
+## Using DNS-based lookup
+
+Central Dogma Java client always retrieves all the IP addresses of a host from the current system DNS server or
+the `/etc/hosts` file. Instead of specifying all the individual replica addresses in a client profile,
+consider specifying a single host name that's very unlikely to change in the client profile and add multiple
+`A` or `AAAA` DNS records to the host name:
+
+```shell
+$ cat centraldogma-profiles.json
+[ {
+  "name": "release",
+  "hosts": [ {
+    "host": "all.dogma.example.com",
+    "protocol": "http",
+    "port": 36462
+  } ]
+} ]
+$ dig all.dogma.example.com
+; <<>> DiG 9.12.1-P2 <<>> all.dogma.example.com
+;; global options: +cmd
+;; Got answer:
+;; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 58779
+;; flags: qr rd ra; QUERY: 1, ANSWER: 3, AUTHORITY: 0, ADDITIONAL: 1
+
+;; OPT PSEUDOSECTION:
+; EDNS: version: 0, flags:; udp: 1440
+;; QUESTION SECTION:
+;all.dogma.example.com. IN A
+
+;; ANSWER SECTION:
+all.dogma.example.com. 300 IN A 192.168.1.1
+all.dogma.example.com. 300 IN A 192.168.1.2
+all.dogma.example.com. 300 IN A 192.168.1.3
+
+;; Query time: 54 msec
+```
+
+The client will periodically send DNS queries respecting the TTL values advertised by the DNS server and update
+the endpoint list dynamically, so that an administrator can add or remove a replica without distributing a new
+client profile JAR again.

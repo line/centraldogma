@@ -1,85 +1,41 @@
 ---
 title: Concepts
-description: Projects, repositories, commits and revisions in the Central Dogma storage model.
+description: How Central Dogma stores, distributes and watches versioned configuration.
 ---
 
 # Concepts
 
-```mermaid
----
-config:
-  flowchart:
-    curve: stepBefore
----
-flowchart TB
-    CD["Central Dogma"] ---|"*"| P["Project"]
-    P ---|"1"| M["dogma repo"]
-    P ---|"*"| U["User repos"]
-```
+Central Dogma stores application configuration as versioned files. A person or job commits a change to a
+repository. An application can read the new value, watch for changes or reproduce a previous configuration
+by reading a specific revision.
 
-- Project
+## Configuration lifecycle
 
-  - A _project_ is a top-level element in Central Dogma storage model. Each project contains at least one
-    repository called `dogma`. A project can have more than one repository.
+- [Repositories and revisions](concepts/repositories-and-revisions.mdx) explains how to address a
+  configuration file and recover its exact contents at a previous revision.
+- [Watch](concepts/watch.mdx) explains how a running application receives changed configuration values.
+- [Multi-master replication](concepts/replication.mdx) explains how replicas coordinate writes
+  and why one replica can briefly have a different revision from another.
 
-    :::note
+## Reads, queries and watches
 
-    You may find it easier to understand a project as an 'organization' in GitHub.
+| Operation | When to use it |
+| --- | --- |
+| Read the latest revision | Load the current configuration when the application starts. |
+| Read a specific revision | Reproduce the configuration used during an incident or a test. |
+| Query a file with JSONPath | Read just one setting, such as `$.enabled` in `/app.json`. |
+| Watch a value | Apply configuration updates while the app is running. |
 
-    :::
+See [Reading configuration](client-java/reading.mdx) for Java query examples and
+[Watch](concepts/watch.mdx) for how updates reach your application.
 
-- Repository
+## External Git and templates
 
-  - A _repository_ is where the configuration files of your application are stored actually. It keeps the
-    history of each change (commit), such as who added what change when.
+Use [Git mirroring](mirroring.mdx) when reviews happen in a separate Git repository. After a change is
+merged there, the mirror writes it to Central Dogma. Applications continue to read and watch the Central
+Dogma repository. Replication then distributes the Central Dogma change among its replicas.
 
-    :::note
-
-    You may find it easier to understand a repository as a 'repository' under an organization in GitHub.
-
-    :::
-
-  - User repository
-
-    - A _user repository_ is a repository where a user (i.e. you) store the application configuration files.
-      A user can create more than one repository under a project, just like a user creates multiple
-      repositories under an organization.
-
-  - Internal repository
-
-    - Every project has a repository named `dogma`. It is dedicated to store the metadata of the project it
-      belongs to, such as Git mirroring settings, credentials and permissions. It is not listed with the
-      user repositories.
-
-    :::note
-
-    Earlier versions kept this metadata in a repository named `meta`. That repository was migrated into
-    `dogma` and no longer exists; the name `meta` is now reserved so that it cannot be reused.
-
-    :::
-
-- Commit
-
-  - A _commit_ is a set of changes added to a repository. Each commit is given a 'revision' when it's added to
-    a repository.
-
-- Revision
-
-  - A _revision_ (or revision number) is an integer which refers to a specific point of repository history.
-    When a repository is created, it starts with an initial commit whose revision is `1`. As new commits are
-    added, each commit gets its own revision number, monotonically increasing from the previous commit's
-    revision, such as 1, 2, 3, ...
-
-    :::note
-
-    Unlike Git, although Central Dogma repositories are implemented on top of Git,
-    we do not use SHA1-based commit IDs. Also, Central Dogma has no notion of a 'branch.'
-
-    :::
-
-  - A revision can also be represented as a negative integer. When a revision is negative, we start from
-    `-1` which refers to the latest commit in repository history, which is often called 'HEAD' of the
-    repository. A smaller revision number refers to an older commit. For example, -2 refers to the commit
-    before the latest commit, and so on.
-  - A revision with a negative integer is called _'relative revision'_. By contrast, a revision with
-    a positive integer is called _'absolute revision'_.
+Use [templates and variables](templates-variables.mdx) to keep the shape of a configuration file common
+across environments. For example, a single template can reference a service URL that resolves to a
+different value in development and production. The application requests the rendered view, and a Web UI
+user can preview the result.
