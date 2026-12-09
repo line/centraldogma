@@ -1,0 +1,78 @@
+---
+title: Spring Cloud Config
+description: Serve versioned Central Dogma files through the Spring Cloud Config Server Git backend.
+---
+
+# Spring Cloud Config
+
+Use Central Dogma as the Git backend for an existing
+[Spring Cloud Config Server](https://docs.spring.io/spring-cloud-config/reference/server.html).
+Config Server fetches files over Git HTTP and serves the resolved properties to Spring applications.
+Use a Config Server version whose Git client supports Git HTTP protocol version 2.
+
+```mermaid
+sequenceDiagram
+    participant App as Spring application
+    participant Config as Config Server
+    participant Dogma as Central Dogma
+    App->>Config: Request properties by application and profile
+    Config->>Dogma: Fetch the Git repository
+    Dogma-->>Config: Committed files
+    Config-->>App: Resolved properties
+```
+
+## Repository and access token
+
+Create a repository for the application properties. A Spring application named `demo` reads properties
+from `demo.yml` at the repository root. Commit the following sample file there.
+
+```yaml
+feature:
+  checkout-enabled: true
+```
+
+On an authenticated server, [create an application identity](../web-ui/access-control.mdx#application-identities)
+with the `Read` role on that repository. Make its token available to Config Server as
+`DOGMA_TOKEN` through your runtime's secret configuration.
+
+## Config Server Git backend
+
+Add the Git repository URL and credentials to the **Config Server's** `application.yml`.
+
+```yaml
+spring:
+  cloud:
+    config:
+      server:
+        git:
+          uri: https://dogma.example.com/quickstart/config.git
+          default-label: master
+          username: dogma
+          password: ${DOGMA_TOKEN}
+          clone-on-start: true
+```
+
+- `uri` uses the Central Dogma host followed by `/<project>/<repository>.git`.
+- Use `master` to read the current configuration. Central Dogma exposes this branch even when the
+  [mirror's source branch](../mirroring.mdx) is `main`. Use `master` for existing clients that
+  explicitly requested the source branch. When the mirror publishes upstream commit tags, clients
+  can request a label such as `dogma-<remote SHA-1>` to pin the configuration.
+- `username` and `password` supply Git HTTP Basic authentication. Use `dogma` as the username and the
+  application token as the password. For the default local quickstart server, use `anonymous` as the password.
+- `clone-on-start` checks that Config Server can clone the repository when it starts.
+
+## Verification
+
+Request the default profile for the `demo` application from Config Server.
+
+```bash
+curl -fsS http://127.0.0.1:8888/demo/default/master
+```
+
+In the response's `propertySources`, look for `feature.checkout-enabled` with the value `true`.
+If cloning fails, check the URL, repository permissions and Git protocol version.
+If the response lacks the key, check the file name, application name, profile and label.
+
+When the files arrive through a mirror, check the resulting commit in Central Dogma before checking
+Config Server. Config Server refreshes its local Git copy according to its
+[Git backend settings](https://docs.spring.io/spring-cloud-config/reference/server/environment-repository/git-backend.html).

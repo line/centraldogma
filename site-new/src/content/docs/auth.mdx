@@ -1,17 +1,17 @@
 ---
-title: Authentication and access control
-description: Configure SAML or Apache Shiro authentication, project roles, repository permissions and application tokens.
+title: Authentication
+description: Configure SAML or Apache Shiro authentication on a Central Dogma server.
 ---
 
-# Authentication and Access Control
+# Server authentication
 
 Central Dogma provides the following modules to configure its authentication layer:
 
 - `server-auth-saml`, which is based on [OpenSAML](https://wiki.shibboleth.net/confluence/display/OS30/Home)
 - `server-auth-shiro`, which is based on [Apache Shiro](https://shiro.apache.org/)
 
-They are included in the distribution by default so that you can configure the authentication layer with
-the following instruction.
+Both modules ship with the server distribution. After enabling authentication, use
+<span id="access-control" />[Access control](web-ui/access-control.mdx) to grant project and repository roles in the Web UI.
 
 ## Basic authentication configuration
 
@@ -275,113 +275,3 @@ dogma-admin = dogma-admin-secret
 configuration files under the `conf/` directory in the distribution.
 
 :::
-
-## Access Control
-
-One way to configure the access control system for Central Dogma is to use the web UI.
-For remote access to an authenticated server, expose a public HTTPS endpoint on port 443. Either configure the
-server's [HTTPS listener](setup-configuration.mdx#configuring-tls) for port 443 or put a TLS reverse proxy on
-port 443 in front of the configured server port. Then open
-`https://{your-central-dogma-domain-or-ip}:443` in your web browser.
-Use HTTP only for localhost or local development.
-You may configure a project with HTTP APIs, but we recommend the web UI because it is easier and simpler.
-
-Anyone who is signed in can create a project and becomes its owner. Project owners can configure it
-by choosing **Project Settings** on the project page.
-
-![Project page with the Project Settings button](./_images/auth_1.png)
-
-Use the **Members** tab to manage users and the **App Identities** tab to manage application identities.
-
-![Project configuration UI](./_images/auth_2.png)
-
-When you add a user as a member of the project, you need to choose the role of the member.
-There are 4 user role types in the access control system of Central Dogma, but you can choose one
-of `Owner` and `Member` role in the UI. More information about the role is as follows.
-
-- `System Administrator`
-
-  - the user that all permissions are assigned to, a.k.a 'super user'. Only a system administrator can restore
-    removed project. The system administrators can be configured in `conf/dogma.json` as described the above.
-
-- `Owner` of a project
-
-  - the administrator of a project. Owners can create and remove repositories, remove the project, manage
-    project members and application identities, and configure their repository roles.
-
-- `Member` of a project
-
-  - users who can see the configuration of a project, but members are not allowed to change the configuration.
-
-- `Guest` of a project
-
-  - users who is logged in but is neither an owner nor a member of a project. Guests are not allowed to see
-    the configuration of a project.
-
-:::note
-
-Create an application identity under **Settings → Application Identities** before adding it to a project.
-
-:::
-
-Open **Repository Settings** to configure repository roles. Use **Roles** to set the role granted to
-project members and choose the repository's visibility. Use **Users** and **App Identities** to grant
-roles to individual users or application identities.
-
-![Repository settings with member roles and visibility](./_images/auth_3.png)
-
-The available repository roles are `READ`, `WRITE`, and `ADMIN`. `ADMIN` includes `WRITE`, and
-`WRITE` includes `READ`. A user's effective role is the highest of their direct repository role,
-the configured member role if they belong to the project, and any read access granted by public visibility.
-Project owners and system administrators have `ADMIN` on every repository in the project.
-
-### Public repositories
-
-A repository whose guest role is `READ` is public. Signed-in users and application tokens or mTLS
-certificates with guest access enabled can read it without a repository role. Eligible project
-members retain this access even if the repository grants no member role. Writing requires `WRITE` or
-`ADMIN`.
-
-Repositories are private by default. If the project allows public repositories, check
-**Make this repository public** when creating one or select **Public** later in **Repository Settings → Roles**.
-
-Project owners can disable **Allow public repositories** in **Project Settings** once all public
-repositories in the project are private.
-
-### Application Token
-
-When a user uses the web UI, he or she should login first to get a token for a new web session. But what
-should a user do when he or she uses one of Central Dogma clients? The user may log in to a Central Dogma
-server via HTTP API and get a session token. But it is inconvenient and the user may write more complicated
-code because the user should log in again when the session token is expired. `Application Token` would be
-useful for this case.
-
-An application token can have project and repository roles like a user. Create one under
-**Settings → Application Identities**. Each application identity has a unique application ID.
-
-![Application identity management](./_images/auth_4.png)
-
-Anyone who is logged into the Central Dogma can create a new `Application Token`, and the token is shared
-for everyone. So any owner of a project can add any token to their project. However only both the token
-creator and the system administrator are allowed to deactivate, remove and/or regenerate the token.
-
-If the secret of a token is leaked, the token creator or a system administrator can rotate the secret
-without losing the roles and permissions granted to the application ID:
-
-1. Deactivate the token. The leaked secret is revoked and stops authenticating. Note that it may take
-   a short time for the change to be propagated to the authorization cache of each server.
-2. Regenerate the secret with the `Regenerate secret` button of the web UI or
-   `POST /api/v1/appIdentities/{appId}/secret`. A newly-generated secret is issued to the same
-   application ID, but it does not authenticate yet because the token is still deactivated. A token
-   must be deactivated before its secret is regenerated.
-3. Distribute the new secret to the clients of the token.
-4. Activate the token. The new secret starts authenticating once the activation is propagated to the
-   authorization cache of each server.
-
-There are two levels of a token, which are `System Admin` and `User`. `System Admin` level token can be
-created by only the system administrators. A client who sends a request with the token is allowed to access
-system administrator-level APIs.
-
-Guest access is off by default for new tokens and mTLS certificates. Enable it at creation to let the
-application identity read public repository content without a repository role. System administrator
-identities can always read public repositories.

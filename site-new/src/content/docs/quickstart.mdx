@@ -1,0 +1,71 @@
+---
+title: Quickstart
+description: Run Central Dogma locally, commit a configuration file and watch it change.
+---
+
+import CodeBlock from '@theme/CodeBlock';
+import { release } from '@site/src/version';
+
+# Quickstart
+
+Run a local server and commit your first configuration file. The exercise uses a JSON flag named
+`enabled` in the `quickstart/config` repository.
+
+## Start Central Dogma
+
+Start the release image with Docker. The console will be available on port `36462` on your machine.
+
+<CodeBlock language="bash">{`docker run --rm -d --name centraldogma-quickstart -p 127.0.0.1:36462:36462 ghcr.io/line/centraldogma:${release}`}</CodeBlock>
+
+For a tarball installation, follow the [installation guide](setup-installation.mdx).
+Use the health endpoint to check that the server is ready.
+
+```bash
+curl -fsS http://127.0.0.1:36462/monitor/l7check
+```
+
+If the request fails during startup, retry after a few seconds. Use
+`docker logs centraldogma-quickstart` to see startup errors.
+
+## Commit the first file
+
+Open the [local Web UI](http://127.0.0.1:36462/) and follow
+[Create a configuration file](web-ui.mdx#create-a-configuration-file). You should see
+`{"enabled":false}` in `/app.json` at revision 2.
+
+<details>
+<summary>Create the example with the CLI</summary>
+
+The Docker image includes the `dogma` command. Run the commands below in order.
+
+```bash
+docker exec centraldogma-quickstart dogma --connect http://127.0.0.1:36462 new quickstart
+docker exec centraldogma-quickstart dogma --connect http://127.0.0.1:36462 new quickstart/config
+printf '%s\n' '{"enabled":false}' | docker exec -i centraldogma-quickstart tee /tmp/app.json >/dev/null
+docker exec centraldogma-quickstart dogma --connect http://127.0.0.1:36462 put --message 'Add app config' quickstart/config/app.json /tmp/app.json
+docker exec centraldogma-quickstart dogma --connect http://127.0.0.1:36462 cat quickstart/config/app.json
+```
+
+</details>
+
+## Follow a configuration change
+
+From a separate terminal, use the CLI in the container to wait for a change after revision 2.
+
+```bash
+docker exec centraldogma-quickstart dogma --connect http://127.0.0.1:36462 watch --revision 2 quickstart/config/app.json
+```
+
+If you started from a tarball, run `bin/dogma` from the distribution directory with the same
+`--connect` and `watch` arguments.
+
+In the Web UI, [edit the file](web-ui.mdx#edit-and-commit-a-file) and commit `{"enabled":true}`.
+The CLI prints the updated file and `rev=3`, then exits. To integrate updates into your application,
+see [Watching configuration in Java](client-java/watching.mdx).
+
+To restore the earlier value, follow [History and revert](web-ui.mdx#history-and-revert).
+When you finish, stop the container to remove it and its sample data.
+
+```bash
+docker stop centraldogma-quickstart
+```
