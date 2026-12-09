@@ -99,6 +99,11 @@ class TokenGuestPermissionTest {
     @BeforeAll
     static void beforeAll() {
         final BlockingWebClient client = dogma.blockingHttpClient();
+        assertThat(client.prepare()
+                         .put("/api/v1/metadata/{proj}/settings")
+                         .pathParam("proj", FOO_PROJ)
+                         .content(MediaType.JSON, "{\"allowPublicRepositories\":true}")
+                         .execute().status()).isEqualTo(HttpStatus.OK);
         final ResponseEntity<Revision> response =
                 client.prepare()
                       .post("/api/v1/metadata/{proj}/repos/{repo}/roles/projects")

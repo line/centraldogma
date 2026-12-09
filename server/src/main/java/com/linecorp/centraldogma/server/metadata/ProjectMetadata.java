@@ -117,7 +117,7 @@ public class ProjectMetadata implements Identifiable, HasWeight {
             this.appIds = ImmutableMap.copyOf(tokens);
         }
 
-        this.allowPublicRepositories = firstNonNull(allowPublicRepositories, true);
+        this.allowPublicRepositories = firstNonNull(allowPublicRepositories, false);
         this.creation = requireNonNull(creation, "creation");
         this.removal = removal;
     }
@@ -162,7 +162,9 @@ public class ProjectMetadata implements Identifiable, HasWeight {
     /**
      * Returns whether the repositories in this project can be made public.
      */
+    // Keep the initial metadata identical across versions during a rolling upgrade.
     @JsonProperty
+    @JsonInclude(Include.NON_DEFAULT)
     public boolean allowPublicRepositories() {
         return allowPublicRepositories;
     }

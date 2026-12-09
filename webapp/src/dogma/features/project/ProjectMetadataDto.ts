@@ -16,7 +16,6 @@ export interface ProjectMetadataDto {
   creation: ProjectCreatorDto;
 }
 
-// Public repositories are allowed unless disallowed explicitly.
 export function allowsPublicRepositories(metadata: ProjectMetadataDto | undefined): boolean {
-  return metadata?.allowPublicRepositories !== false;
+  return metadata?.allowPublicRepositories === true;
 }

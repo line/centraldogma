@@ -633,11 +633,13 @@ public class MetadataService {
             return metadataRepo.push(projectName, Project.REPO_DOGMA, author, commitSummary, transformer);
         }
         return fetchMetadata(projectName).thenCompose(projectMetadata -> {
-            // Give a specific 400 for the common case; the transformer above atomically re-validates.
-            final List<String> publicRepos = publicRepositories(projectMetadata);
-            if (!publicRepos.isEmpty()) {
-                throw new IllegalArgumentException(
-                        cannotDisallowPublicRepositories(projectName, publicRepos));
+            if (projectMetadata.allowPublicRepositories()) {
+                // The transformer rechecks the policy and repositories in the same metadata update.
+                final List<String> publicRepos = publicRepositories(projectMetadata);
+                if (!publicRepos.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            cannotDisallowPublicRepositories(projectName, publicRepos));
+                }
             }
             return metadataRepo.push(projectName, Project.REPO_DOGMA, author, commitSummary, transformer);
         });

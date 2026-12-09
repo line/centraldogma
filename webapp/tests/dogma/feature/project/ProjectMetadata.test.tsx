@@ -14,7 +14,11 @@
  * under the License.
  */
 
-import { ProjectCreatorDto, ProjectMetadataDto } from 'dogma/features/project/ProjectMetadataDto';
+import {
+  allowsPublicRepositories,
+  ProjectCreatorDto,
+  ProjectMetadataDto,
+} from 'dogma/features/project/ProjectMetadataDto';
 import { findUserRole } from 'dogma/features/auth/ProjectRole';
 import { findUserRepositoryRole } from 'dogma/features/auth/RepositoryRole';
 import { UserDto } from 'dogma/features/auth/UserDto';
@@ -83,6 +87,14 @@ describe('ProjectMetadataDto', () => {
       email: 'owner@example.com',
       systemAdmin: false,
     } as UserDto;
+  });
+
+  it('requires explicit opt-in to allow public repositories', () => {
+    expect(allowsPublicRepositories(undefined)).toBe(false);
+    expect(allowsPublicRepositories(mockMetadata)).toBe(false);
+    expect(allowsPublicRepositories({ ...mockMetadata, allowPublicRepositories: null })).toBe(false);
+    expect(allowsPublicRepositories({ ...mockMetadata, allowPublicRepositories: false })).toBe(false);
+    expect(allowsPublicRepositories({ ...mockMetadata, allowPublicRepositories: true })).toBe(true);
   });
 
   describe('appIds field', () => {

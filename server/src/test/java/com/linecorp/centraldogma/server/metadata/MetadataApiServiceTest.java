@@ -366,6 +366,7 @@ class MetadataApiServiceTest {
                 .node("message")
                 .isEqualTo("WRITE is not allowed for GUEST");
 
+        assertThat(putAllowPublicRepositories(true).status()).isEqualTo(HttpStatus.OK);
         final ResponseEntity<Revision> successResponse =
                 systemAdminClient.prepare()
                                  .post("/api/v1/metadata/{project}/repos/{repo}/roles/projects")
@@ -377,6 +378,8 @@ class MetadataApiServiceTest {
 
         assertThat(successResponse.status()).isEqualTo(HttpStatus.OK);
         assertThat(successResponse.content().major()).isGreaterThan(0);
+        updateGuestRole(null);
+        assertThat(putAllowPublicRepositories(false).status()).isEqualTo(HttpStatus.OK);
     }
 
     @Test
@@ -398,6 +401,8 @@ class MetadataApiServiceTest {
 
     @Test
     void allowPublicRepositoriesLifecycle() {
+        assertThat(projectMetadata().allowPublicRepositories()).isFalse();
+        assertThat(putAllowPublicRepositories(true).status()).isEqualTo(HttpStatus.OK);
         // Make the repository public.
         updateGuestRole(RepositoryRole.READ);
 
@@ -444,6 +449,7 @@ class MetadataApiServiceTest {
         updateGuestRole(RepositoryRole.READ);
         // Restore the scaffold state.
         updateGuestRole(null);
+        assertThat(putAllowPublicRepositories(false).status()).isEqualTo(HttpStatus.OK);
     }
 
     private static void updateGuestRole(@Nullable RepositoryRole guestRole) {
@@ -598,7 +604,7 @@ class MetadataApiServiceTest {
                 memberTokenClient.prepare()
                                  .put("/api/v1/metadata/{project}/settings")
                                  .pathParam("project", project)
-                                 .content(MediaType.JSON, "{ \"allowPublicRepositories\": false }")
+                                 .content(MediaType.JSON, "{ \"allowPublicRepositories\": true }")
                                  .asJson(Revision.class)
                                  .execute();
         assertThat(ok.status()).isSameAs(HttpStatus.OK);
@@ -611,7 +617,7 @@ class MetadataApiServiceTest {
                                      .asJson(ProjectMetadata.class, new ObjectMapper())
                                      .execute()
                                      .content();
-            assertThat(metadata.allowPublicRepositories()).isFalse();
+            assertThat(metadata.allowPublicRepositories()).isTrue();
         });
     }
 

@@ -46,7 +46,6 @@ import com.google.common.collect.ImmutableList;
 import com.linecorp.centraldogma.common.Author;
 import com.linecorp.centraldogma.common.Change;
 import com.linecorp.centraldogma.common.ChangeConflictException;
-import com.linecorp.centraldogma.common.RepositoryRole;
 import com.linecorp.centraldogma.common.RepositoryStatus;
 import com.linecorp.centraldogma.common.Revision;
 import com.linecorp.centraldogma.internal.api.v1.MirrorRequest;
@@ -56,7 +55,6 @@ import com.linecorp.centraldogma.server.internal.credential.SshKeyCredential;
 import com.linecorp.centraldogma.server.internal.storage.repository.DefaultMetaRepository;
 import com.linecorp.centraldogma.server.internal.storage.repository.RepositoryMetadataException;
 import com.linecorp.centraldogma.server.metadata.MetadataService;
-import com.linecorp.centraldogma.server.metadata.ProjectRoles;
 import com.linecorp.centraldogma.server.mirror.Mirror;
 import com.linecorp.centraldogma.server.mirror.MirrorDirection;
 import com.linecorp.centraldogma.server.storage.project.Project;
@@ -633,8 +631,7 @@ class DefaultMetaRepositoryWithMirrorTest {
         project.repos().create("repo", Author.SYSTEM);
         final MetadataService metadataService =
                 new MetadataService(pm, pmExtension.executor(), pmExtension.internalProjectInitializer());
-        metadataService.addRepo(Author.SYSTEM, project.name(), "repo",
-                                ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.WRITE)).join();
+        metadataService.addRepo(Author.SYSTEM, project.name(), "repo").join();
 
         final Command<Revision> command = metaRepo.createMirrorPushCommand(
                 "repo", tagPublishingMirrorRequest("first", "example.com/one.git"),

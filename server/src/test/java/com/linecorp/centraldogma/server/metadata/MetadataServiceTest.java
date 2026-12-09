@@ -29,6 +29,8 @@ import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableList.Builder;
 import com.spotify.futures.CompletableFutures;
@@ -39,6 +41,7 @@ import com.linecorp.centraldogma.common.ChangeConflictException;
 import com.linecorp.centraldogma.common.Markup;
 import com.linecorp.centraldogma.common.ProjectExistsException;
 import com.linecorp.centraldogma.common.ProjectRole;
+import com.linecorp.centraldogma.common.Query;
 import com.linecorp.centraldogma.common.ReadOnlyException;
 import com.linecorp.centraldogma.common.RepositoryExistsException;
 import com.linecorp.centraldogma.common.RepositoryNotFoundException;
@@ -47,6 +50,7 @@ import com.linecorp.centraldogma.common.RepositoryStatus;
 import com.linecorp.centraldogma.common.Revision;
 import com.linecorp.centraldogma.internal.Jackson;
 import com.linecorp.centraldogma.server.command.Command;
+import com.linecorp.centraldogma.server.storage.repository.Repository;
 import com.linecorp.centraldogma.testing.internal.ProjectManagerExtension;
 
 class MetadataServiceTest {
@@ -127,8 +131,7 @@ class MetadataServiceTest {
         metadata = mds.getProject(project1).join();
         assertThat(metadata).isNotNull();
 
-        mds.addRepo(author, project1, repo1, ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.WRITE))
-           .join();
+        mds.addRepo(author, project1, repo1, DEFAULT_PROJECT_ROLES).join();
         await().untilAsserted(() -> assertThat(getProject(mds, project1).repos().get(repo1).name())
                 .isEqualTo(repo1));
 
@@ -161,8 +164,7 @@ class MetadataServiceTest {
         await().untilAsserted(() -> assertThatThrownBy(() -> getRepo1(mds))
                 .isInstanceOf(RepositoryNotFoundException.class));
         // Recreate the purged repository.
-        mds.addRepo(author, project1, repo1, ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.WRITE))
-           .join();
+        mds.addRepo(author, project1, repo1, DEFAULT_PROJECT_ROLES).join();
         await().untilAsserted(() -> assertThat(getProject(mds, project1).repos().get(repo1).name())
                 .isEqualTo(repo1));
     }
@@ -192,6 +194,7 @@ class MetadataServiceTest {
         metadata = mds.getProject(project1).join();
         assertThat(metadata).isNotNull();
 
+        mds.updateAllowPublicRepositories(author, project1, true).join();
         mds.addRepo(author, project1, repo1, ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.WRITE))
            .join();
         await().until(() -> getRepo1(mds) != null);
@@ -227,33 +230,29 @@ class MetadataServiceTest {
     }
 
     @Test
-    void allowPublicRepositories_defaultAllowedAndToggle() {
+    void allowPublicRepositories_requiresOptIn() {
         final MetadataService mds = newMetadataService(manager);
+        final Repository dogmaRepo = manager.projectManager().get(project1).repos().get(REPO_DOGMA);
+        final Query<JsonNode> metadataQuery = Query.ofJson(MetadataService.METADATA_JSON);
 
-        // A newly-created project allows public repositories by default.
-        final ProjectMetadata metadata = getProject(mds, project1);
-        assertThat(metadata.allowPublicRepositories()).isTrue();
-
-        // Allowing again is a no-op returning the current head revision, like a redundant status update.
-        final Revision headRevision = mds.updateAllowPublicRepositories(author, project1, true).join();
-        assertThat(mds.updateAllowPublicRepositories(author, project1, true).join())
-                .isEqualTo(headRevision);
-
-        // Disallow public repositories.
-        final Revision disallowed = mds.updateAllowPublicRepositories(author, project1, false).join();
-        assertThat(disallowed.major()).isGreaterThan(headRevision.major());
-        await().untilAsserted(
-                () -> assertThat(getProject(mds, project1).allowPublicRepositories()).isFalse());
         assertThat(getProject(mds, project1).allowPublicRepositories()).isFalse();
+        assertThat(dogmaRepo.get(Revision.HEAD, metadataQuery).join().content().has("allowPublicRepositories"))
+                .isFalse();
+        final Revision initial = mds.updateAllowPublicRepositories(author, project1, false).join();
 
-        // Disallowing again is a no-op.
-        assertThat(mds.updateAllowPublicRepositories(author, project1, false).join()).isEqualTo(disallowed);
-
-        // Allow public repositories again.
-        mds.updateAllowPublicRepositories(author, project1, true).join();
+        final Revision allowed = mds.updateAllowPublicRepositories(author, project1, true).join();
+        assertThat(allowed.major()).isGreaterThan(initial.major());
         await().untilAsserted(
                 () -> assertThat(getProject(mds, project1).allowPublicRepositories()).isTrue());
-        assertThat(getProject(mds, project1).allowPublicRepositories()).isTrue();
+        assertThat(dogmaRepo.get(Revision.HEAD, metadataQuery).join().content()
+                            .path("allowPublicRepositories").asBoolean()).isTrue();
+        assertThat(mds.updateAllowPublicRepositories(author, project1, true).join()).isEqualTo(allowed);
+
+        final Revision disallowed = mds.updateAllowPublicRepositories(author, project1, false).join();
+        assertThat(disallowed.major()).isGreaterThan(allowed.major());
+        await().untilAsserted(
+                () -> assertThat(getProject(mds, project1).allowPublicRepositories()).isFalse());
+        assertThat(mds.updateAllowPublicRepositories(author, project1, false).join()).isEqualTo(disallowed);
     }
 
     @Test
@@ -261,7 +260,7 @@ class MetadataServiceTest {
         final MetadataService mds = newMetadataService(manager);
 
         // Create a public repository whose guests have the READ role.
-        mds.addRepo(author, project1, repo1, PUBLIC_PROJECT_ROLES).join();
+        createPublicRepo(mds);
         await().until(() -> getRepo1(mds) != null);
         assertThat(getRepo1(mds).roles().projectRoles().guest()).isSameAs(RepositoryRole.READ);
 
@@ -277,11 +276,6 @@ class MetadataServiceTest {
     @Test
     void createPublicRepository_rejectedWhenProjectDisallows() {
         final MetadataService mds = newMetadataService(manager);
-
-        // Disallow public repositories in the project.
-        mds.updateAllowPublicRepositories(author, project1, false).join();
-        await().untilAsserted(
-                () -> assertThat(getProject(mds, project1).allowPublicRepositories()).isFalse());
 
         // Creating a public repository is rejected.
         assertThatThrownBy(() -> mds.addRepo(author, project1, repo1, PUBLIC_PROJECT_ROLES).join())
@@ -302,11 +296,6 @@ class MetadataServiceTest {
         mds.addRepo(author, project1, repo1, DEFAULT_PROJECT_ROLES).join();
         await().until(() -> getRepo1(mds) != null);
 
-        // Disallow public repositories.
-        mds.updateAllowPublicRepositories(author, project1, false).join();
-        await().untilAsserted(
-                () -> assertThat(getProject(mds, project1).allowPublicRepositories()).isFalse());
-
         // Turning the repository public is rejected and the guest gains no access.
         assertThatThrownBy(() -> mds.updateRepositoryProjectRoles(
                 author, project1, repo1, PUBLIC_PROJECT_ROLES).join())
@@ -325,7 +314,7 @@ class MetadataServiceTest {
         final MetadataService mds = newMetadataService(manager);
 
         // Create a public repository.
-        mds.addRepo(author, project1, repo1, PUBLIC_PROJECT_ROLES).join();
+        createPublicRepo(mds);
         await().until(() -> getRepo1(mds) != null);
 
         // Disallowing is rejected while a public repository still exists; the message names the repo.
@@ -349,7 +338,7 @@ class MetadataServiceTest {
         final MetadataService mds = newMetadataService(manager);
 
         // Create a public repository and remove it.
-        mds.addRepo(author, project1, repo1, PUBLIC_PROJECT_ROLES).join();
+        createPublicRepo(mds);
         await().until(() -> getRepo1(mds) != null);
         mds.removeRepo(author, project1, repo1).join();
         await().untilAsserted(() -> assertThat(getRepo1(mds).removal()).isNotNull());
@@ -373,25 +362,17 @@ class MetadataServiceTest {
     void updateRepositoryProjectRoles_allowedForLegacyPublicRepository() {
         final MetadataService mds = newMetadataService(manager);
 
-        // Simulate legacy metadata: a public repository in a project which disallows public
-        // repositories. This state is unreachable via the API but may exist in old metadata.
-        mds.addRepo(author, project1, repo1, PUBLIC_PROJECT_ROLES).join();
+        createPublicRepo(mds);
         await().until(() -> getRepo1(mds) != null);
-        final ProjectMetadata current = getProject(mds, project1);
-        final ProjectMetadata legacy = new ProjectMetadata(current.name(),
-                                                           current.repos(),
-                                                           current.members(),
-                                                           null,
-                                                           current.appIds(),
-                                                           false,
-                                                           current.creation(),
-                                                           current.removal());
-        manager.executor().execute(Command.push(
+        final ObjectNode legacy = Jackson.valueToTree(getProject(mds, project1));
+        legacy.remove("allowPublicRepositories");
+        final Revision legacyRevision = manager.executor().execute(Command.push(
                 author, project1, REPO_DOGMA, Revision.HEAD, "Simulate legacy metadata", "",
-                Markup.PLAINTEXT,
-                Change.ofJsonUpsert(MetadataService.METADATA_JSON, Jackson.valueToTree(legacy)))).join();
+                Markup.PLAINTEXT, Change.ofJsonUpsert(MetadataService.METADATA_JSON, legacy))).join();
         await().untilAsserted(
                 () -> assertThat(getProject(mds, project1).allowPublicRepositories()).isFalse());
+        assertThat(mds.updateAllowPublicRepositories(author, project1, false).join()).isEqualTo(legacyRevision);
+        assertThat(mds.findRepositoryRole(project1, repo1, guest).join()).isSameAs(RepositoryRole.READ);
 
         // Updating the member role of an already-public repository is not a private-to-public
         // transition, so it is not rejected.
@@ -866,8 +847,7 @@ class MetadataServiceTest {
         final MetadataService mds = newMetadataService(manager);
 
         // Create a repo with member default = WRITE.
-        mds.addRepo(author, project1, repo1,
-                     ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.READ)).join();
+        createPublicRepo(mds);
         await().until(() -> getRepo1(mds) != null);
 
         // Register user1 as a project member.
@@ -888,8 +868,7 @@ class MetadataServiceTest {
         final MetadataService mds = newMetadataService(manager);
 
         // Create a repo with member default = WRITE, guest default = READ.
-        mds.addRepo(author, project1, repo1,
-                     ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.READ)).join();
+        createPublicRepo(mds);
         await().until(() -> getRepo1(mds) != null);
 
         // user1 is NOT a project member. Assign an explicit WRITE repository role.
@@ -911,8 +890,7 @@ class MetadataServiceTest {
         final MetadataService mds = newMetadataService(manager);
 
         // Create a repo with member default = WRITE.
-        mds.addRepo(author, project1, repo1,
-                     ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.READ)).join();
+        createPublicRepo(mds);
         mds.createToken(author, app1).join();
         await().untilAsserted(() -> assertThat(mds.findAppIdentity(app1)).isNotNull());
 
@@ -934,8 +912,7 @@ class MetadataServiceTest {
         final MetadataService mds = newMetadataService(manager);
 
         // Create a repo with member default = WRITE, guest default = READ.
-        mds.addRepo(author, project1, repo1,
-                     ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.READ)).join();
+        createPublicRepo(mds);
         mds.createToken(author, app1).join();
         await().untilAsserted(() -> assertThat(mds.findAppIdentity(app1)).isNotNull());
 
@@ -956,8 +933,7 @@ class MetadataServiceTest {
         final User noGuestToken = new UserWithAppIdentity(
                 new Token(app1, "secret", false, false, UserAndTimestamp.of(author)));
 
-        mds.addRepo(author, project1, repo1,
-                     ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.READ)).join();
+        createPublicRepo(mds);
         mds.createToken(author, app1).join();
         await().untilAsserted(() -> assertThat(mds.findAppIdentity(app1)).isNotNull());
 
@@ -980,8 +956,7 @@ class MetadataServiceTest {
         mds.addMember(author, project1, user1, ProjectRole.MEMBER).join();
 
         manager.projectManager().get(project1).repos().create(repo1, Author.SYSTEM);
-        Revision revision = mds.addRepo(
-                author, project1, repo1, ProjectRoles.of(RepositoryRole.WRITE, RepositoryRole.WRITE)).join();
+        Revision revision = mds.addRepo(author, project1, repo1, DEFAULT_PROJECT_ROLES).join();
         assertThat(revision).isEqualTo(new Revision(4));
         await().untilAsserted(() -> assertThat(getProject(mds, project1).repos().get(repo1).name())
                 .isEqualTo(repo1));
@@ -1034,7 +1009,7 @@ class MetadataServiceTest {
     @Test
     void createTokenWithGuestAccess() {
         final MetadataService mds = newMetadataService(manager);
-        mds.addRepo(author, project1, repo1, PUBLIC_PROJECT_ROLES).join();
+        createPublicRepo(mds);
         await().until(() -> getRepo1(mds) != null);
 
         // A token which is created with allowGuestAccess reads a public repository without registration.
@@ -1090,6 +1065,11 @@ class MetadataServiceTest {
 
     private static void createRepo(MetadataService mds) {
         mds.addRepo(author, project1, repo1, ProjectRoles.of(null, null)).join();
+    }
+
+    private static void createPublicRepo(MetadataService mds) {
+        mds.updateAllowPublicRepositories(author, project1, true).join();
+        mds.addRepo(author, project1, repo1, PUBLIC_PROJECT_ROLES).join();
     }
 
     private static void createTokenAndVerifyDuplicateFails(MetadataService mds, String appId) {
