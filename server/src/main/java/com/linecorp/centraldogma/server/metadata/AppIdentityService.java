@@ -453,4 +453,49 @@ final class AppIdentityService {
         return appIdentityRegistryRepo.push(INTERNAL_PROJECT_DOGMA, Project.REPO_DOGMA, author, commitSummary,
                                             transformer);
     }
+
+    CompletableFuture<AppIdentity> updateGuestAccess(Author author, AppIdentity identity,
+                                                     boolean allowGuestAccess) {
+        requireNonNull(author, "author");
+        final String appId = requireNonNull(identity, "identity").appId();
+        final String commitSummary = (allowGuestAccess ? "Allow" : "Disallow") +
+                                     " guest access for app identity: " + appId;
+        final AppIdentityRegistryTransformer transformer = new AppIdentityRegistryTransformer(
+                (headRevision, registry) -> {
+                    final AppIdentity current = registry.get(appId);
+                    if (!current.creation().equals(identity.creation())) {
+                        throw new ChangeConflictException("The app identity was replaced: " + appId);
+                    }
+                    if (current.isDeleted()) {
+                        throw new ChangeConflictException("The app identity is already destroyed: " + appId);
+                    }
+                    if (current.isSystemAdmin()) {
+                        throw new ChangeConflictException(
+                                "System admin app identities always allow guest access: " + appId);
+                    }
+                    if (current.allowGuestAccess() == allowGuestAccess) {
+                        throw new RedundantChangeException(headRevision,
+                                                           "Guest access is already set for: " + appId);
+                    }
+                    final AppIdentity updated;
+                    if (current instanceof Token) {
+                        final String secret = ((Token) current).secret();
+                        assert secret != null;
+                        updated = new Token(appId, secret, false, allowGuestAccess, current.creation(),
+                                            current.deactivation(), current.deletion());
+                    } else {
+                        final String certificateId = ((CertificateAppIdentity) current).certificateId();
+                        updated = new CertificateAppIdentity(appId, certificateId, false, allowGuestAccess,
+                                                             current.creation(), current.deactivation(),
+                                                             current.deletion());
+                    }
+                    return new AppIdentityRegistry(updateMap(registry.appIds(), appId, updated),
+                                                   registry.secrets(), registry.certificateIds());
+                });
+        return appIdentityRegistryRepo.push(INTERNAL_PROJECT_DOGMA, Project.REPO_DOGMA, author, commitSummary,
+                                            transformer)
+                                      .thenCompose(revision -> appIdentityRegistryRepo.fetch(
+                                              INTERNAL_PROJECT_DOGMA, Project.REPO_DOGMA, TOKEN_JSON, revision))
+                                      .thenApply(holder -> holder.object().get(appId));
+    }
 }

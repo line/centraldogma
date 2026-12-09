@@ -28,7 +28,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.collect.ImmutableMap;
 
 import com.linecorp.armeria.client.BlockingWebClient;
 import com.linecorp.armeria.client.WebClient;
@@ -52,6 +54,7 @@ import com.linecorp.centraldogma.internal.Jackson;
 import com.linecorp.centraldogma.server.CentralDogmaBuilder;
 import com.linecorp.centraldogma.server.internal.admin.auth.SessionUtil;
 import com.linecorp.centraldogma.server.internal.api.MetadataApiService.IdAndProjectRole;
+import com.linecorp.centraldogma.server.internal.api.MetadataApiService.IdAndRepositoryRole;
 import com.linecorp.centraldogma.testing.internal.auth.TestAuthMessageUtil;
 import com.linecorp.centraldogma.testing.internal.auth.TestAuthProviderFactory;
 import com.linecorp.centraldogma.testing.junit.CentralDogmaExtension;
@@ -228,6 +231,72 @@ class TokenGuestPermissionTest {
                     .get("/api/v1/projects/" + FOO_PROJ)
                     .asJson(ProjectMetadata.class, new ObjectMapper())
                     .execute().content();
+    }
+
+    @Test
+    void updateGuestAccessForExistingToken() throws Exception {
+        final BlockingWebClient client = dogma.blockingHttpClient();
+        final String appId = "editable-scope";
+        final ResponseEntity<Token> creation =
+                client.prepare()
+                      .post("/api/v1/appIdentities")
+                      .content(MediaType.FORM_DATA, QueryParams.of("appId", appId, "type", "TOKEN")
+                                                              .toQueryString())
+                      .asJson(Token.class)
+                      .execute();
+        assertThat(creation.status()).isEqualTo(HttpStatus.CREATED);
+        final Token token = creation.content();
+        assertThat(token.allowGuestAccess()).isFalse();
+        final CentralDogma dogmaClient = new ArmeriaCentralDogmaBuilder()
+                .host(dogma.serverAddress().getHostString(), dogma.serverAddress().getPort())
+                .accessToken(token.secret())
+                .build();
+        final CentralDogmaRepository publicRepo = dogmaClient.forRepo(FOO_PROJ, BAR_REPO);
+        assertThatThrownBy(() -> publicRepo.file("/a.txt").get().join())
+                .hasCauseInstanceOf(PermissionException.class);
+
+        final String scopePath = "/api/v1/appIdentities/" + appId;
+        assertThat(client.prepare().patch(scopePath)
+                         .contentJson(ImmutableMap.of("status", "inactive", "allowGuestAccess", true))
+                         .execute().status()).isEqualTo(HttpStatus.BAD_REQUEST);
+        final AggregatedHttpResponse allowed =
+                client.prepare().patch(scopePath).contentJson(ImmutableMap.of("allowGuestAccess", true))
+                      .execute();
+        assertThat(allowed.status()).isEqualTo(HttpStatus.OK);
+        final JsonNode updated = Jackson.readTree(allowed.contentUtf8());
+        assertThat(updated.path("allowGuestAccess").asBoolean()).isTrue();
+        assertThat(updated.has("secret")).isFalse();
+        await().untilAsserted(() -> assertThat(publicRepo.file("/a.txt").get().join().contentAsText().trim())
+                .isEqualTo("foo"));
+
+        final AggregatedHttpResponse disallowed =
+                client.prepare().patch(scopePath).contentJson(ImmutableMap.of("allowGuestAccess", false))
+                      .execute();
+        assertThat(disallowed.status()).isEqualTo(HttpStatus.OK);
+        await().untilAsserted(() -> assertThatThrownBy(() -> publicRepo.file("/a.txt").get().join())
+                .hasCauseInstanceOf(PermissionException.class));
+
+        assertThat(client.prepare()
+                         .post("/api/v1/metadata/{project}/repos/{repo}/roles/appIdentities")
+                         .pathParam("project", FOO_PROJ)
+                         .pathParam("repo", PRIVATE_REPO)
+                         .contentJson(new IdAndRepositoryRole(appId, RepositoryRole.READ))
+                         .execute().status()).isEqualTo(HttpStatus.OK);
+        await().untilAsserted(() -> assertThat(projectMetadata().repo(PRIVATE_REPO).roles().appIds())
+                .containsEntry(appId, RepositoryRole.READ));
+        final String detailPath = "/api/v1/appIdentities/" + appId;
+        final AggregatedHttpResponse details = client.get(detailPath);
+        assertThat(details.status()).isEqualTo(HttpStatus.OK);
+        final JsonNode detail = Jackson.readTree(details.contentUtf8());
+        assertThat(detail.path("identity").has("secret")).isFalse();
+        assertThat(detail.path("projects").isEmpty()).isTrue();
+        assertThat(detail.path("repositories").path(FOO_PROJ).path(PRIVATE_REPO).asText()).isEqualTo("READ");
+
+        registerAppIdentityAsMember(client, appId);
+        final JsonNode registered = Jackson.readTree(client.get(detailPath).contentUtf8());
+        assertThat(registered.path("projects").path(FOO_PROJ).asText()).isEqualTo("MEMBER");
+        assertThat(registered.path("repositories").path(FOO_PROJ).path(PRIVATE_REPO).asText())
+                .isEqualTo("READ");
     }
 
     @Test

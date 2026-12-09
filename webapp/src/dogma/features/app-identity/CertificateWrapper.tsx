@@ -1,5 +1,4 @@
 import {
-  HStack,
   IconButton,
   Popover,
   PopoverArrow,
@@ -12,14 +11,11 @@ import {
 } from '@chakra-ui/react';
 import { MdArrowDropDown } from 'react-icons/md';
 
-export const CertificateWrapper = ({ appId, certificateId }: { appId: string; certificateId: string }) => {
+export const CertificateWrapper = ({ certificateId }: { certificateId: string }) => {
   return (
     <Popover placement="bottom">
       <PopoverTrigger>
-        <HStack>
-          <Text fontWeight="bold">{appId}</Text>
-          <IconButton aria-label="View certificate" icon={<MdArrowDropDown />} variant="ghost" />
-        </HStack>
+        <IconButton aria-label="View certificate" icon={<MdArrowDropDown />} variant="ghost" size="sm" />
       </PopoverTrigger>
       <PopoverContent minWidth="max-content">
         <PopoverHeader pt={4} fontWeight="bold" border={0}>

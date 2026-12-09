@@ -2,8 +2,8 @@ import { renderWithProviders } from 'dogma/util/test-utils';
 import { ProjectRolesForm } from 'dogma/features/repo/roles/ProjectRolesForm';
 
 describe('ProjectRolesForm', () => {
-  it('shows a private repository with Private and Public choices', () => {
-    const { getByText, getAllByText, getByRole } = renderWithProviders(
+  it('shows visibility choices before member roles for a private repository', () => {
+    const { getAllByText, getByRole, getAllByRole } = renderWithProviders(
       <ProjectRolesForm
         projectName="foo"
         repoName="bar"
@@ -11,7 +11,9 @@ describe('ProjectRolesForm', () => {
         allowPublicRepositories={true}
       />,
     );
-    expect(getByText('Visibility')).toBeVisible();
+    const [visibility, member] = getAllByRole('group');
+    expect(visibility).toHaveTextContent('Visibility');
+    expect(member).toHaveTextContent('Member');
     // Shown as both the current-state badge and the radio label.
     expect(getAllByText('Private').length).toBeGreaterThan(1);
     const publicRadio = getByRole('radio', { name: /Public/ });
@@ -31,8 +33,8 @@ describe('ProjectRolesForm', () => {
     expect(getByRole('radio', { name: /Public/ })).toBeChecked();
   });
 
-  it('disables the Public option when the project disallows public repositories', () => {
-    const { getByRole } = renderWithProviders(
+  it('shows why the Public option is disabled when the project disallows it', () => {
+    const { getByRole, getByText } = renderWithProviders(
       <ProjectRolesForm
         projectName="foo"
         repoName="bar"
@@ -40,7 +42,15 @@ describe('ProjectRolesForm', () => {
         allowPublicRepositories={false}
       />,
     );
-    expect(getByRole('radio', { name: /Public/ })).toBeDisabled();
+    const publicRadio = getByRole('radio', { name: /^Public / });
+    expect(publicRadio).toBeDisabled();
+    expect(getByText('Anyone who signs in can read this repository.')).toBeVisible();
+    expect(getByText('Apps with guest access can read it too.')).toBeVisible();
+    expect(getByText("This project doesn't allow public repositories.")).toBeVisible();
+    expect(publicRadio).toHaveAccessibleDescription(/This project doesn't allow public repositories\./);
+    const settingsLink = getByRole('link', { name: 'Project Settings' });
+    expect(settingsLink).toBeVisible();
+    expect(settingsLink).toHaveAttribute('href', '/app/projects/foo/settings/roles');
   });
 
   it('keeps the Public option enabled for a legacy public repository in a disallowing project', () => {

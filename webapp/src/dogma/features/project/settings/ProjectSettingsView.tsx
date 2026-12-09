@@ -37,7 +37,7 @@ interface ProjectSettingsViewProps {
 
 type TabName =
   | 'repositories'
-  | 'roles'
+  | 'Roles & Visibility'
   | 'members'
   | 'App Identities'
   | 'mirrors'
@@ -55,7 +55,7 @@ export interface TapInfo {
 const TABS: TapInfo[] = [
   // 'repositories' is the index tab
   { name: 'repositories', path: '', accessRole: 'GUEST', allowAnonymous: true },
-  { name: 'roles', path: 'roles', accessRole: 'OWNER', allowAnonymous: false },
+  { name: 'Roles & Visibility', path: 'roles', accessRole: 'GUEST', allowAnonymous: true },
   { name: 'members', path: 'members', accessRole: 'OWNER', allowAnonymous: false },
   { name: 'App Identities', path: 'app-identities', accessRole: 'OWNER', allowAnonymous: false },
   { name: 'mirrors', path: 'mirrors', accessRole: 'OWNER', allowAnonymous: true },
@@ -122,7 +122,7 @@ const ProjectSettingsView = ({ projectName, currentTab, children }: ProjectSetti
             </Heading>
           </Flex>
           <Tabs variant="enclosed-colored" size="lg" index={tabIndex}>
-            <TabList>
+            <TabList overflowX="auto" overflowY="hidden">
               {TABS.map((tab) => {
                 const allowed = isAllowed(accessRole, isInAnonymousMode, tab);
                 let link = '';
@@ -133,7 +133,7 @@ const ProjectSettingsView = ({ projectName, currentTab, children }: ProjectSetti
                   }
                 }
                 return (
-                  <Tab as={Link} key={tab.name} href={link} isDisabled={!allowed}>
+                  <Tab as={Link} key={tab.name} href={link} isDisabled={!allowed} flexShrink={0}>
                     <Heading size="sm">
                       {tab.name.charAt(0).toUpperCase()}
                       {tab.name.slice(1)}

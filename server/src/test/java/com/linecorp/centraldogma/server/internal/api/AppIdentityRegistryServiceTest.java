@@ -40,12 +40,15 @@ import com.linecorp.armeria.common.HttpRequest;
 import com.linecorp.armeria.server.HttpResponseException;
 import com.linecorp.armeria.server.ServiceRequestContext;
 import com.linecorp.centraldogma.common.Author;
+import com.linecorp.centraldogma.common.ChangeConflictException;
 import com.linecorp.centraldogma.common.ProjectRole;
 import com.linecorp.centraldogma.internal.Jackson;
 import com.linecorp.centraldogma.server.command.Command;
 import com.linecorp.centraldogma.server.command.StandaloneCommandExecutor;
 import com.linecorp.centraldogma.server.internal.api.sysadmin.AppIdentityLevelRequest;
 import com.linecorp.centraldogma.server.internal.api.sysadmin.AppIdentityRegistryService;
+import com.linecorp.centraldogma.server.internal.api.sysadmin.AppIdentityUpdateRequest;
+import com.linecorp.centraldogma.server.internal.api.sysadmin.AppIdentityUpdateRequest.Status;
 import com.linecorp.centraldogma.server.metadata.AppIdentity;
 import com.linecorp.centraldogma.server.metadata.AppIdentityRegistry;
 import com.linecorp.centraldogma.server.metadata.AppIdentityType;
@@ -267,6 +270,33 @@ class AppIdentityRegistryServiceTest {
     }
 
     @Test
+    void updateCertificateGuestAccess() {
+        final String appId = "editable-certificate";
+        appIdentityRegistryService.createAppIdentity(appId, false, AppIdentityType.CERTIFICATE,
+                                                     null, "cert-scope", false, guestAuthor, guest).join();
+        final AppIdentityUpdateRequest allow = new AppIdentityUpdateRequest(null, true);
+
+        final CertificateAppIdentity updated = (CertificateAppIdentity) appIdentityRegistryService
+                .updateAppIdentity(ctx, appId, allow, guestAuthor, guest).join();
+        assertThat(updated.allowGuestAccess()).isTrue();
+        assertThat(updated.certificateId()).isEqualTo("cert-scope");
+        assertThat(updated.isActive()).isTrue();
+
+        appIdentityRegistryService.createToken("another-users-token", false, null, false,
+                                              systemAdminAuthor, systemAdmin).join();
+        assertThatThrownBy(() -> appIdentityRegistryService.updateAppIdentity(
+                ctx, "another-users-token", allow, guestAuthor, guest).join())
+                .hasCauseInstanceOf(HttpResponseException.class);
+
+        appIdentityRegistryService.createToken("admin-scope", true, null, false,
+                                              systemAdminAuthor, systemAdmin).join();
+        final AppIdentityUpdateRequest disallow = new AppIdentityUpdateRequest(null, false);
+        assertThatThrownBy(() -> appIdentityRegistryService.updateAppIdentity(
+                ctx, "admin-scope", disallow, systemAdminAuthor, systemAdmin).join())
+                .hasCauseInstanceOf(ChangeConflictException.class);
+    }
+
+    @Test
     void userCertificate() {
         final CertificateAppIdentity userCert1 =
                 (CertificateAppIdentity) appIdentityRegistryService.createAppIdentity(
@@ -373,8 +403,8 @@ class AppIdentityRegistryServiceTest {
                         systemAdminAuthor, systemAdmin).join().content();
         assertThat(certificate.isActive()).isTrue();
 
-        final JsonNode deactivation = Jackson.valueToTree(ImmutableMap.of("status", "inactive"));
-        final JsonNode activation = Jackson.valueToTree(ImmutableMap.of("status", "active"));
+        final AppIdentityUpdateRequest deactivation = new AppIdentityUpdateRequest(Status.INACTIVE, null);
+        final AppIdentityUpdateRequest activation = new AppIdentityUpdateRequest(Status.ACTIVE, null);
         appIdentityRegistryService.updateAppIdentity(ctx, "certUpdate", deactivation,
                                                      systemAdminAuthor, systemAdmin).join();
         await().untilAsserted(() -> assertThat(
@@ -385,9 +415,7 @@ class AppIdentityRegistryServiceTest {
         await().untilAsserted(() -> assertThat(
                 metadataService.findAppIdentity("certUpdate").isActive()).isTrue());
 
-        assertThatThrownBy(
-                () -> appIdentityRegistryService.updateAppIdentity(ctx, "certUpdate", Jackson.valueToTree(
-                        ImmutableList.of(ImmutableMap.of())), systemAdminAuthor, systemAdmin).join())
+        assertThatThrownBy(() -> new AppIdentityUpdateRequest(null, null))
                 .isInstanceOf(IllegalArgumentException.class);
 
         appIdentityRegistryService.deleteAppIdentity(ctx, "certUpdate", systemAdminAuthor, systemAdmin).join();

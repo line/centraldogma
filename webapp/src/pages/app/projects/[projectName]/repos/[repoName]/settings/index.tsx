@@ -25,7 +25,7 @@ const RepositorySettingsPage = () => {
   const repoName = router.query.repoName ? (router.query.repoName as string) : '';
   return (
     <>
-      <RepositorySettingsView projectName={projectName} repoName={repoName} currentTab={'roles'}>
+      <RepositorySettingsView projectName={projectName} repoName={repoName} currentTab="Roles & Visibility">
         {(metadata) => (
           <>
             <ProjectRolesForm

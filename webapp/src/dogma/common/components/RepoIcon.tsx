@@ -64,9 +64,15 @@ export const RepoIcon = ({ projectName, repoName, isActive, isPublic, isAccessib
           <GoRepo />
         </Box>
         <Box>{repoName}</Box>
-        {isPublic && (
-          <Badge fontSize="x-small" colorScheme="teal" variant="outline" borderRadius="full" px={2}>
-            Public
+        {isPublic !== undefined && (
+          <Badge
+            fontSize="x-small"
+            colorScheme={isPublic ? 'teal' : 'gray'}
+            variant="outline"
+            borderRadius="full"
+            px={2}
+          >
+            {isPublic ? 'Public' : 'Private'}
           </Badge>
         )}
       </HStack>

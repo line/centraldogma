@@ -1431,4 +1431,45 @@ public class MetadataService {
                                                               boolean toBeSystemAdmin) {
         return appIdentityService.updateAppIdentityLevel(author, appId, toBeSystemAdmin);
     }
+
+    /**
+     * Updates guest access for the specified app identity.
+     */
+    public CompletableFuture<AppIdentity> updateAppIdentityGuestAccess(Author author, AppIdentity identity,
+                                                                       boolean allowGuestAccess) {
+        return appIdentityService.updateGuestAccess(author, identity, allowGuestAccess);
+    }
+
+    /**
+     * Returns the app identity's project registrations and direct repository roles in visible projects.
+     */
+    public AppIdentityDetails appIdentityDetails(AppIdentity identity, User user) {
+        final String appId = identity.appId();
+        final ImmutableMap.Builder<String, ProjectRole> projectRoles = ImmutableMap.builder();
+        final ImmutableMap.Builder<String, Map<String, RepositoryRole>> repositoryRoles =
+                ImmutableMap.builder();
+        listProjectsWithoutInternal(projectManager.list(), user).forEach((projectName, project) -> {
+            final ProjectMetadata metadata = project.metadata();
+            if (metadata == null) {
+                return;
+            }
+            final AppIdentityRegistration registration = metadata.appIds().get(appId);
+            if (registration != null) {
+                projectRoles.put(projectName, registration.role());
+            }
+
+            final ImmutableMap.Builder<String, RepositoryRole> directRoles = ImmutableMap.builder();
+            metadata.repos().forEach((repoName, repo) -> {
+                final RepositoryRole role = repo.roles().appIds().get(appId);
+                if (role != null && repo.removal() == null && !Project.isInternalRepo(repoName)) {
+                    directRoles.put(repoName, role);
+                }
+            });
+            final Map<String, RepositoryRole> roles = directRoles.build();
+            if (!roles.isEmpty()) {
+                repositoryRoles.put(projectName, roles);
+            }
+        });
+        return new AppIdentityDetails(identity, projectRoles.build(), repositoryRoles.build());
+    }
 }

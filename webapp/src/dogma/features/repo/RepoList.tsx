@@ -24,6 +24,7 @@ const RepoList = <Data extends object>({ data, projectName, metadata }: RepoList
       columnHelper.accessor((row: RepoDto) => row.name, {
         cell: (info) => {
           const repoName = info.getValue();
+          const repoMetadata = metadata?.repos?.[repoName];
           const isAccessible =
             isInAnonymousMode ||
             !metadata ||
@@ -34,7 +35,7 @@ const RepoList = <Data extends object>({ data, projectName, metadata }: RepoList
               projectName={projectName}
               repoName={repoName}
               isActive={true}
-              isPublic={isPublicRepo(metadata?.repos?.[repoName])}
+              isPublic={repoMetadata ? isPublicRepo(repoMetadata) : undefined}
               isAccessible={isAccessible}
             />
           );

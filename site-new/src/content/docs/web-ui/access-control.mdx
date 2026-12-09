@@ -20,7 +20,7 @@ A project owner can add people in **Members** and applications in **App Identiti
 | --- | --- |
 | Owner | Manage the project, including membership and repository creation. |
 | Member | Belong to the project and receive the default repository role configured for members. |
-| Guest | Receive the default repository role configured for non-members. |
+| Guest | Read public repositories. |
 
 ### Add a member
 
@@ -37,10 +37,10 @@ The person's login appears in the **Members** table with the **MEMBER** badge.
 
 ## Repository roles
 
-Open the repository and click **Repository Settings**. On the **Roles** tab, a repository
-administrator can set default access for project members and guests.
+Open **Repository Settings → Roles & Visibility**. A repository administrator can set the default role
+for project members and change repository visibility.
 
-![The repository Roles tab shows Write for members and Forbidden for guests](../_images/web-ui/repository-role-defaults.webp)
+![Roles & Visibility shows Private selected and Write as the member role](../_images/web-ui/repository-role-defaults.webp)
 
 Use **Users** to assign a repository role to a person or **App Identities** to assign one to an
 application. Central Dogma grants the higher of the assigned and inherited roles. Project owners
@@ -54,6 +54,18 @@ have repository Admin access.
 
 For a read-only application, assign **Read** on the repository it uses and check that its
 project role grants no higher permissions.
+
+### Make a repository public
+
+New repositories are private. Signed-in users and apps with guest access can read public repositories.
+
+1. Open **Repository Settings → Roles & Visibility** and select **Public**.
+2. Click **Save changes**.
+3. Click **Make public** to confirm.
+
+A project owner can turn on **Allow public repositories** in **Project Settings → Roles & Visibility**.
+Make every public repository private before turning off this setting.
+Restore any removed public repository first so you can change its visibility.
 
 ## Application identities
 
@@ -76,7 +88,8 @@ The console displays the token when it is created.
 
 ![The repository role form with checkout-service selected and Read checked](../_images/web-ui/grant-application-read.webp)
 
-The repository's **App Identities** table shows `checkout-service` with the **READ** badge.
+The repository's **App Identities** table shows `checkout-service` with the **READ** badge. An app identity
+can have a direct repository role without joining the project.
 
 ![The repository App Identities table shows checkout-service with the Read role](../_images/web-ui/application-read-granted.webp)
 
@@ -84,6 +97,22 @@ Use the token with the [Java client](../client-java/connecting.mdx#specifying-an
 or as the Git HTTP password for [Spring Cloud Config](../client-java/spring-cloud-config.mdx).
 For HTTP `401`, check the token and whether it is active. For HTTP `403`, check the identity's
 effective role on the repository named in the request.
+
+### View an identity's access
+
+Open **Settings → Application Identities** and select the application ID. Its details show the projects
+where it is registered and the repositories where it has a direct role.
+
+### Change guest access
+
+Guest access lets an app identity read public repositories. New tokens and mTLS certificates start with
+guest access off. The identity's creator or a system administrator can change the scope.
+
+1. Open the app identity's details and click **Edit scope**.
+2. Choose **Guest access** or **Registered only**.
+3. Click **Save changes**.
+
+System administrator identities always have guest access.
 
 ### Token rotation
 

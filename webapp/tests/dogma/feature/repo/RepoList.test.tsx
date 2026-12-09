@@ -1,3 +1,4 @@
+import { within } from '@testing-library/react';
 import { renderWithProviders } from 'dogma/util/test-utils';
 import { RepoDto } from 'dogma/features/repo/RepoDto';
 import RepoList, { RepoListProps } from 'dogma/features/repo/RepoList';
@@ -56,6 +57,12 @@ describe('RepoList', () => {
   it('renders a table with a row for each repo', () => {
     const { container } = renderWithProviders(<RepoList {...expectedProps} />);
     expect(container.querySelector('tbody').children.length).toBe(3);
+  });
+
+  it('omits visibility badges while repository metadata is unavailable', () => {
+    const { queryByText } = renderWithProviders(<RepoList {...expectedProps} />);
+    expect(queryByText('Public')).not.toBeInTheDocument();
+    expect(queryByText('Private')).not.toBeInTheDocument();
   });
 
   it('has `${projectName}/repos/${repoName}/files/head{fileName}/tree/head` on the view icon', () => {
@@ -120,6 +127,15 @@ describe('RepoList', () => {
       });
       expect(getByText('Public')).toBeVisible();
       expect(getByText('repo1').closest('a')).not.toBeNull();
+    });
+
+    it('marks an accessible private repo with a Private badge', () => {
+      const { getByRole } = renderWithProviders(<RepoList {...expectedProps} metadata={metadata} />, {
+        preloadedState: {
+          auth: { ...preloadedState.auth, user: { ...preloadedState.auth.user, systemAdmin: true } },
+        },
+      });
+      expect(within(getByRole('row', { name: /repo2/ })).getByText('Private')).toBeVisible();
     });
 
     it('dims an inaccessible private repo without a link', () => {

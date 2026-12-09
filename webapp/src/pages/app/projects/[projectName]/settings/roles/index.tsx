@@ -15,20 +15,43 @@
  */
 
 import { useRouter } from 'next/router';
+import { Text } from '@chakra-ui/react';
 import RepoRoleList from 'dogma/features/repo/RepoRoleList';
 import ProjectSettingsView from 'dogma/features/project/settings/ProjectSettingsView';
+import { AllowPublicRepositoriesToggle } from 'dogma/features/project/settings/AllowPublicRepositoriesToggle';
+import { allowsPublicRepositories } from 'dogma/features/project/ProjectMetadataDto';
+import { findUserRole } from 'dogma/features/auth/ProjectRole';
+import { useAppSelector } from 'dogma/hooks';
 
 const ProjectRolePage = () => {
   const router = useRouter();
   const projectName = router.query.projectName ? (router.query.projectName as string) : '';
+  const { user, isInAnonymousMode } = useAppSelector((state) => state.auth);
   return (
-    <ProjectSettingsView projectName={projectName} currentTab={'roles'}>
-      {(metadata) => (
-        <RepoRoleList
-          data={Array.from(Object.values(metadata.repos).filter((repo) => !repo.removal))}
-          projectName={projectName}
-        />
-      )}
+    <ProjectSettingsView projectName={projectName} currentTab="Roles & Visibility">
+      {(metadata) => {
+        if (!metadata) {
+          return <Text>You don&apos;t have access to this project&apos;s visibility policy.</Text>;
+        }
+
+        const canEdit = !isInAnonymousMode && findUserRole(user, metadata) === 'OWNER';
+        return (
+          <>
+            <AllowPublicRepositoriesToggle
+              key={projectName}
+              projectName={projectName}
+              allowed={allowsPublicRepositories(metadata)}
+              canEdit={canEdit}
+            />
+            {canEdit && (
+              <RepoRoleList
+                data={Array.from(Object.values(metadata.repos).filter((repo) => !repo.removal))}
+                projectName={projectName}
+              />
+            )}
+          </>
+        );
+      }}
     </ProjectSettingsView>
   );
 };

@@ -55,6 +55,7 @@ import com.linecorp.centraldogma.server.internal.api.HttpApiUtil;
 import com.linecorp.centraldogma.server.internal.api.auth.RequiresSystemAdministrator;
 import com.linecorp.centraldogma.server.internal.api.converter.CreateApiResponseConverter;
 import com.linecorp.centraldogma.server.metadata.AppIdentity;
+import com.linecorp.centraldogma.server.metadata.AppIdentityDetails;
 import com.linecorp.centraldogma.server.metadata.AppIdentityType;
 import com.linecorp.centraldogma.server.metadata.MetadataService;
 import com.linecorp.centraldogma.server.metadata.Token;
@@ -102,6 +103,19 @@ public final class AppIdentityRegistryService extends AbstractService {
                       .values().stream().filter(appIdentity -> !appIdentity.isSystemAdmin())
                       .collect(toImmutableList());
         }
+    }
+
+    /**
+     * Returns the app identity without its secret, along with its project and direct repository roles.
+     */
+    @Get("/appIdentities/{appId}")
+    public CompletableFuture<AppIdentityDetails> getAppIdentityDetails(@Param String appId, User loginUser) {
+        return fetchAppIdentity(appId).thenApply(identity -> {
+            if (identity.isSystemAdmin() && !loginUser.isSystemAdmin()) {
+                throw HttpStatusException.of(HttpStatus.NOT_FOUND);
+            }
+            return mds.appIdentityDetails(identity, loginUser);
+        });
     }
 
     /**
@@ -196,53 +210,36 @@ public final class AppIdentityRegistryService extends AbstractService {
     /**
      * PATCH /appIdentities/{appId}
      *
-     * <p>Activates or deactivates the app identity of the specified {@code appId}.
+     * <p>Updates the status or guest access of the app identity of the specified {@code appId}.
      */
     @Patch("/appIdentities/{appId}")
     @ConsumesJson
     public CompletableFuture<AppIdentity> updateAppIdentity(ServiceRequestContext ctx,
                                                             @Param String appId,
-                                                            JsonNode node, Author author, User loginUser) {
-        // {"status":"active"} or {"status":"inactive"}
-        final JsonNode status = node.get("status");
-        if (status == null || status.isNull() || !status.isTextual()) {
-            throw new IllegalArgumentException(
-                    "The request must contain a 'status' field with a string value.");
-        }
-        final String text = status.asText();
-        if (!"active".equals(text) && !"inactive".equals(text)) {
-            throw new IllegalArgumentException(
-                    "The 'status' field must be either 'active' or 'inactive': " + text);
-        }
-
+                                                            AppIdentityUpdateRequest request,
+                                                            Author author, User loginUser) {
+        final Boolean allowGuestAccess = request.allowGuestAccess();
         return getAppIdentityOrRespondForbidden(ctx, appId, loginUser).thenCompose(
                 appIdentity -> {
+                    if (allowGuestAccess != null) {
+                        return mds.updateAppIdentityGuestAccess(author, appIdentity, allowGuestAccess);
+                    }
                     if (appIdentity.isDeleted()) {
                         throw new IllegalArgumentException(
                                 "You can't update the status of the app identity scheduled for deletion.");
                     }
-                    if ("active".equals(text)) {
-                        if (appIdentity.type() == AppIdentityType.TOKEN) {
-                            return mds.activateToken(author, appId);
-                        } else {
-                            return mds.activateCertificate(author, appId);
-                        }
-                    }
+                    final boolean activate = request.status() == AppIdentityUpdateRequest.Status.ACTIVE;
+                    final CompletableFuture<Revision> update;
                     if (appIdentity.type() == AppIdentityType.TOKEN) {
-                        return mds.deactivateToken(author, appId);
+                        update = activate ? mds.activateToken(author, appId)
+                                          : mds.deactivateToken(author, appId);
                     } else {
-                        return mds.deactivateCertificate(author, appId);
+                        update = activate ? mds.activateCertificate(author, appId)
+                                          : mds.deactivateCertificate(author, appId);
                     }
+                    return update.thenCompose(unused -> fetchAppIdentity(appId));
                 }
-        ).thenCompose(unused -> {
-            // Fetch the updated app identity.
-            return fetchAppIdentity(appId).thenApply(updated -> {
-                if (updated.type() == AppIdentityType.TOKEN) {
-                    return ((Token) updated).withoutSecret();
-                }
-                return updated;
-            });
-        });
+        ).thenApply(AppIdentityRegistryService::withoutSecret);
     }
 
     /**
@@ -417,7 +414,8 @@ public final class AppIdentityRegistryService extends AbstractService {
      *
      * <p>Activates or deactivates the token of the specified {@code appId}.
      *
-     * @deprecated Use {@link #updateAppIdentity(ServiceRequestContext, String, JsonNode, Author, User)}.
+     * @deprecated Use {@link #updateAppIdentity(ServiceRequestContext, String, AppIdentityUpdateRequest,
+     *             Author, User)}.
      */
     @Patch("/tokens/{appId}")
     @Consumes("application/json-patch+json")
@@ -470,6 +468,10 @@ public final class AppIdentityRegistryService extends AbstractService {
 
     private CompletableFuture<AppIdentity> fetchAppIdentity(String appId) {
         return mds.fetchAppIdentityRegistry().thenApply(registry -> registry.get(appId));
+    }
+
+    private static AppIdentity withoutSecret(AppIdentity identity) {
+        return identity instanceof Token ? ((Token) identity).withoutSecret() : identity;
     }
 
     private CompletableFuture<AppIdentity> getAppIdentityOrRespondForbidden(ServiceRequestContext ctx,
