@@ -14,7 +14,7 @@
  * under the License.
  */
 
-import { Box, Flex, Heading, HStack, Tab, TabList, TabPanel, TabPanels, Tabs } from '@chakra-ui/react';
+import { Box, Flex, Heading, Tab, TabList, TabPanel, TabPanels, Tabs } from '@chakra-ui/react';
 import { useGetMetadataByProjectNameQuery } from 'dogma/features/api/apiSlice';
 import { Deferred } from 'dogma/common/components/Deferred';
 import { ReactNode } from 'react';
@@ -36,7 +36,14 @@ interface RepositorySettingsViewProps {
   children?: (meta: ProjectMetadataDto) => ReactNode;
 }
 
-type TabName = 'users' | 'roles' | 'App Identities' | 'mirrors' | 'credentials' | 'variables' | 'Danger Zone';
+type TabName =
+  | 'users'
+  | 'Roles & Visibility'
+  | 'App Identities'
+  | 'mirrors'
+  | 'credentials'
+  | 'variables'
+  | 'Danger Zone';
 
 export interface TapInfo {
   name: TabName;
@@ -46,8 +53,7 @@ export interface TapInfo {
 }
 
 const TABS: TapInfo[] = [
-  // 'roles' is the index tab
-  { name: 'roles', path: '', accessRole: 'ADMIN', allowAnonymous: false },
+  { name: 'Roles & Visibility', path: '', accessRole: 'ADMIN', allowAnonymous: false },
   { name: 'users', path: 'users', accessRole: 'ADMIN', allowAnonymous: false },
   { name: 'App Identities', path: 'app-identities', accessRole: 'ADMIN', allowAnonymous: false },
   { name: 'mirrors', path: 'mirrors', accessRole: 'ADMIN', allowAnonymous: true },
@@ -109,19 +115,19 @@ const RepositorySettingsView = ({
             title={[currentTab.charAt(0).toUpperCase() + currentTab.slice(1), repoName, projectName]}
           />
           <Breadcrumbs path={router.asPath} omitIndexList={[0]} />
-          <Flex minWidth="max-content" alignItems="center" gap="2" mb={6}>
-            <Heading size="lg">
-              <HStack>
-                <Box color={'teal'}>
-                  <GoRepo />
-                </Box>
-                <Box color={'teal'}>{repoName}</Box>
-                <Box>{currentTab}</Box>
-              </HStack>
-            </Heading>
-          </Flex>
+          <Heading size="lg" mb={6}>
+            <Flex alignItems="center" wrap="wrap" gap={2}>
+              <Box color="teal">
+                <GoRepo />
+              </Box>
+              <Box color="teal" overflowWrap="anywhere">
+                {repoName}
+              </Box>
+              <Box>{currentTab}</Box>
+            </Flex>
+          </Heading>
           <Tabs variant="enclosed-colored" size="lg" index={tabIndex}>
-            <TabList>
+            <TabList overflowX="auto" overflowY="hidden">
               {TABS.map((tab) => {
                 const allowed = isAllowed(accessRole, isInAnonymousMode, tab);
                 let link = '';
@@ -132,7 +138,7 @@ const RepositorySettingsView = ({
                   }
                 }
                 return (
-                  <Tab as={Link} key={tab.name} href={link} isDisabled={!allowed}>
+                  <Tab as={Link} key={tab.name} href={link} isDisabled={!allowed} flexShrink={0}>
                     <Heading size="sm">
                       {tab.name.charAt(0).toUpperCase()}
                       {tab.name.slice(1)}

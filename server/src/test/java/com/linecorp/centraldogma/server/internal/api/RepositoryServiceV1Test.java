@@ -270,6 +270,25 @@ class RepositoryServiceV1Test {
     }
 
     @Test
+    void createsPrivateRepositoryWhenRequestContainsIsPublic() {
+        final String repoName = "privateRepo";
+        final HttpRequest request = HttpRequest.builder()
+                .post(REPOS_PREFIX)
+                .contentJson(ImmutableMap.of("name", repoName, "isPublic", true))
+                .build();
+        assertThat(systemAdminClient.execute(request).aggregate().join().status())
+                .isSameAs(HttpStatus.CREATED);
+        assertThat(projectMetadata().repo(repoName).roles().projectRoles()).isEqualTo(DEFAULT_PROJECT_ROLES);
+    }
+
+    private static ProjectMetadata projectMetadata() {
+        return systemAdminClient.blocking().prepare().get(PROJECTS_PREFIX + "/myPro")
+                                .asJson(ProjectMetadata.class, new ObjectMapper())
+                                .execute()
+                                .content();
+    }
+
+    @Test
     void createRepositoryInAbsentProject() {
         final RequestHeaders headers = RequestHeaders.of(HttpMethod.POST,
                                                          PROJECTS_PREFIX + "/absentProject" + REPOS,

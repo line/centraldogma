@@ -24,7 +24,7 @@ import { HistoryDto } from 'dogma/features/history/HistoryDto';
 import { ProjectMetadataDto } from 'dogma/features/project/ProjectMetadataDto';
 import { FileContentDto } from 'dogma/features/file/FileContentDto';
 import { RevisionDto } from 'dogma/features/history/RevisionDto';
-import { AppIdentityDto } from 'dogma/features/app-identity/AppIdentity';
+import { AppIdentityDetails, AppIdentityDto } from 'dogma/features/app-identity/AppIdentity';
 import { FetchBaseQueryError } from '@reduxjs/toolkit/query';
 import { DeleteUserOrAppIdentityRepositoryRoleDto } from 'dogma/features/repo/settings/DeleteUserOrAppIdentityRepositoryRoleDto';
 import { AddUserOrAppIdentityRepositoryRoleDto } from 'dogma/features/repo/settings/AddUserOrAppIdentityRepositoryRoleDto';
@@ -211,6 +211,14 @@ export const apiSlice = createApi({
       }),
       invalidatesTags: ['Metadata'],
     }),
+    updateAllowPublicRepositories: builder.mutation<void, { projectName: string; allow: boolean }>({
+      query: ({ projectName, allow }) => ({
+        url: `/api/v1/metadata/${projectName}/settings`,
+        method: 'PUT',
+        body: { allowPublicRepositories: allow },
+      }),
+      invalidatesTags: ['Metadata'],
+    }),
     addUserRepositoryRole: builder.mutation<void, AddUserOrAppIdentityRepositoryRoleDto>({
       query: ({ projectName, repoName, data }) => ({
         url: `/api/v1/metadata/${projectName}/repos/${repoName}/roles/users`,
@@ -337,6 +345,10 @@ export const apiSlice = createApi({
       query: () => '/api/v1/appIdentities',
       providesTags: ['AppIdentity'],
     }),
+    getAppIdentityDetails: builder.query<AppIdentityDetails, string>({
+      query: (appId) => `/api/v1/appIdentities/${encodeURIComponent(appId)}`,
+      providesTags: ['AppIdentity'],
+    }),
     addNewAppIdentity: builder.mutation({
       query: ({ data }) => ({
         url: `/api/v1/appIdentities`,
@@ -361,6 +373,17 @@ export const apiSlice = createApi({
         url: `/api/v1/appIdentities/${appId}`,
         method: 'PATCH',
         body: { status: 'active' },
+      }),
+      invalidatesTags: ['AppIdentity'],
+    }),
+    updateAppIdentityGuestAccess: builder.mutation<
+      AppIdentityDto,
+      { appId: string; allowGuestAccess: boolean }
+    >({
+      query: ({ appId, allowGuestAccess }) => ({
+        url: `/api/v1/appIdentities/${encodeURIComponent(appId)}`,
+        method: 'PATCH',
+        body: { allowGuestAccess },
       }),
       invalidatesTags: ['AppIdentity'],
     }),
@@ -656,6 +679,7 @@ export const {
   useAddNewAppIdentityMemberMutation,
   useDeleteAppIdentityMemberMutation,
   useUpdateRepositoryProjectRolesMutation,
+  useUpdateAllowPublicRepositoriesMutation,
   useAddUserRepositoryRoleMutation,
   useDeleteUserRepositoryRoleMutation,
   useAddAppIdentityRepositoryRoleMutation,
@@ -668,9 +692,11 @@ export const {
   useRestoreRepoMutation,
   // AppIdentity
   useGetAppIdentitiesQuery,
+  useGetAppIdentityDetailsQuery,
   useAddNewAppIdentityMutation,
   useDeactivateAppIdentityMutation,
   useActivateAppIdentityMutation,
+  useUpdateAppIdentityGuestAccessMutation,
   useDeleteAppIdentityMutation,
   useRegenerateAppIdentitySecretMutation,
   // File

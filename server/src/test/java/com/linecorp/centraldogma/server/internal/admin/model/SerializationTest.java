@@ -81,6 +81,7 @@ class SerializationTest {
                                                     new AppIdentityRegistration(token.id(),
                                                                                 ProjectRole.MEMBER,
                                                                                 newCreationTag())),
+                                    null,
                                     newCreationTag(),
                                     null);
         assertThatJson(metadata)
@@ -218,6 +219,7 @@ class SerializationTest {
                                                     new AppIdentityRegistration(token.id(),
                                                                                 ProjectRole.MEMBER,
                                                                                 newCreationTag())),
+                                    null,
                                     newCreationTag(),
                                     newRemovalTag());
 

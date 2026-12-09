@@ -12,5 +12,10 @@ export interface ProjectMetadataDto {
   repos: RepositoriesMetadataDto;
   members: AppMemberDto;
   appIds: AppIdDto;
+  allowPublicRepositories?: boolean | null;
   creation: ProjectCreatorDto;
+}
+
+export function allowsPublicRepositories(metadata: ProjectMetadataDto | undefined): boolean {
+  return metadata?.allowPublicRepositories === true;
 }
