@@ -1193,8 +1193,6 @@ public class CentralDogma implements AutoCloseable {
                         switch (subtype) {
                             case "json":
                             case "xml":
-                            case "x-git-upload-pack-advertisement":
-                            case "x-git-upload-pack-result":
                                 return true;
                             default:
                                 return subtype.endsWith("+json") ||
