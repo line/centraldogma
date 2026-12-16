@@ -86,6 +86,7 @@ final class Replica {
             }
         }, meterRegistry, null, null, null, null, null, clock);
         commandExecutor.setLockTimeoutMillis(10000);
+        commandExecutor.setLeaderIdUpdateIntervalMillis(1000);
 
         startFuture = start ? commandExecutor.start() : null;
     }

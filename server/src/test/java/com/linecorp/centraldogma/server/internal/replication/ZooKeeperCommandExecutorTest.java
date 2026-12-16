@@ -54,6 +54,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Stream;
 
+import org.apache.curator.framework.recipes.leader.Participant;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.function.ThrowingConsumer;
@@ -608,6 +609,7 @@ class ZooKeeperCommandExecutorTest {
                                             "replica.has.leadership#value",
                                             "replica.id#value",
                                             "replica.last.replayed.revision#value",
+                                            "replica.leader.id#value",
                                             "replica.read.only#value",
                                             "replica.replicating#value",
                                             "replica.zk.alive.client.connections#value",
@@ -631,6 +633,83 @@ class ZooKeeperCommandExecutorTest {
                                             "replica.zk.packets.sent#count",
                                             "replica.zk.watches#value");
         }
+    }
+
+    @Test
+    void leaderIdMetric() throws Exception {
+        try (Cluster cluster = Cluster.builder()
+                                      .numReplicas(3)
+                                      .build(ZooKeeperCommandExecutorTest::newMockDelegate)) {
+            final Replica leader = awaitLeaderIdMetric(cluster);
+
+            leader.commandExecutor().stop().join();
+            assertThat(MoreMeters.measureAll(leader.meterRegistry()))
+                    .containsEntry("replica.leader.id#value", -1.0);
+
+            final List<Replica> others = cluster.stream()
+                                                .filter(r -> r != leader)
+                                                .collect(ImmutableList.toImmutableList());
+            final Replica newLeader = awaitLeaderIdMetric(others);
+            assertThat(newLeader).isNotSameAs(leader);
+        }
+    }
+
+    @Test
+    void leaderIdMetricIsUnknownWhenQuorumIsLost() throws Exception {
+        try (Cluster cluster = Cluster.builder()
+                                      .numReplicas(3)
+                                      .build(ZooKeeperCommandExecutorTest::newMockDelegate)) {
+            final Replica leader = awaitLeaderIdMetric(cluster);
+
+            // Stop the other replicas so that the leader loses the quorum.
+            // LeaderSelector.getLeader() keeps retrying while disconnected, so the metric must be reset
+            // by the connection state change rather than by a failed lookup.
+            for (Replica replica : cluster) {
+                if (replica != leader) {
+                    replica.commandExecutor().stop().join();
+                }
+            }
+
+            await().untilAsserted(() -> assertThat(MoreMeters.measureAll(leader.meterRegistry()))
+                    .containsEntry("replica.leader.id#value", -1.0));
+        }
+    }
+
+    /**
+     * Waits until all the specified replicas report the same {@code replica.leader.id} which points to
+     * the replica whose {@code replica.has.leadership} is {@code 1}, and returns the leader.
+     */
+    private static Replica awaitLeaderIdMetric(List<Replica> replicas) {
+        final AtomicReference<Replica> leaderRef = new AtomicReference<>();
+        await().untilAsserted(() -> {
+            final List<Replica> leaders =
+                    replicas.stream()
+                            .filter(r -> Double.valueOf(1.0).equals(
+                                    MoreMeters.measureAll(r.meterRegistry())
+                                              .get("replica.has.leadership#value")))
+                            .collect(ImmutableList.toImmutableList());
+            assertThat(leaders).hasSize(1);
+            final Replica leader = leaders.get(0);
+            for (Replica replica : replicas) {
+                assertThat(MoreMeters.measureAll(replica.meterRegistry()))
+                        .containsEntry("replica.leader.id#value",
+                                       (double) leader.commandExecutor().replicaId());
+            }
+            leaderRef.set(leader);
+        });
+        return leaderRef.get();
+    }
+
+    @Test
+    void participantId() {
+        assertThat(ZooKeeperCommandExecutor.participantId(new Participant("3", true))).isEqualTo(3);
+        // Not a leader
+        assertThat(ZooKeeperCommandExecutor.participantId(new Participant("3", false))).isEqualTo(-1);
+        // No leader node
+        assertThat(ZooKeeperCommandExecutor.participantId(new Participant("", false))).isEqualTo(-1);
+        // The default ID of LeaderSelector, which is the host address
+        assertThat(ZooKeeperCommandExecutor.participantId(new Participant("127.0.0.1", true)))
+                .isEqualTo(-1);
     }
 
     @Test
