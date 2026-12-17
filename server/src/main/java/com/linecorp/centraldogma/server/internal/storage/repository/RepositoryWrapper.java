@@ -46,6 +46,7 @@ import com.linecorp.centraldogma.server.storage.repository.EntryTransformer;
 import com.linecorp.centraldogma.server.storage.repository.FindOption;
 import com.linecorp.centraldogma.server.storage.repository.Repository;
 import com.linecorp.centraldogma.server.storage.repository.RepositoryListener;
+import com.linecorp.centraldogma.server.storage.repository.RepositoryStats;
 
 public class RepositoryWrapper implements Repository {
 
@@ -148,6 +149,11 @@ public class RepositoryWrapper implements Repository {
     }
 
     @Override
+    public CompletableFuture<RepositoryStats> stats(int windowHours) {
+        return unwrap().stats(windowHours);
+    }
+
+    @Override
     public CompletableFuture<Change<?>> diff(Revision from, Revision to, Query<?> query) {
         return unwrap().diff(from, to, query);
     }
@@ -187,6 +193,16 @@ public class RepositoryWrapper implements Repository {
                                                   Iterable<Change<?>> changes, boolean normalizing) {
         return unwrap().commit(baseRevision, commitTimeMillis, author, summary, detail, markup, changes,
                                normalizing);
+    }
+
+    @Override
+    public CompletableFuture<CommitResult> commit(Revision baseRevision, long commitTimeMillis,
+                                                  Author author, String summary, String detail, Markup markup,
+                                                  Iterable<Change<?>> changes, boolean normalizing,
+                                                  @Nullable String upstreamCommitId,
+                                                  boolean publishUpstreamCommitTag) {
+        return unwrap().commit(baseRevision, commitTimeMillis, author, summary, detail, markup, changes,
+                               normalizing, upstreamCommitId, publishUpstreamCommitTag);
     }
 
     @Override

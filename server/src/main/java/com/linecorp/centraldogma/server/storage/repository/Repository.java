@@ -497,12 +497,26 @@ public interface Repository {
      * @param changes the changes to be applied
      * @param directExecution whether this {@link Commit} is received by this server and executed directly.
      *                        {@code false} if this commit is delivered by a {@link ReplicationLog}.
-     *
      * @return the {@link Revision} of the new {@link Commit}
      */
     CompletableFuture<CommitResult> commit(Revision baseRevision, long commitTimeMillis,
                                            Author author, String summary, String detail, Markup markup,
                                            Iterable<Change<?>> changes, boolean directExecution);
+
+    /**
+     * Adds the specified changes and records the upstream Git commit ID.
+     */
+    default CompletableFuture<CommitResult> commit(Revision baseRevision, long commitTimeMillis,
+                                                   Author author, String summary, String detail, Markup markup,
+                                                   Iterable<Change<?>> changes, boolean directExecution,
+                                                   @Nullable String upstreamCommitId,
+                                                   boolean publishUpstreamCommitTag) {
+        if (upstreamCommitId != null || publishUpstreamCommitTag) {
+            throw new UnsupportedOperationException("upstream commit IDs are not supported");
+        }
+        return commit(baseRevision, commitTimeMillis, author, summary, detail, markup, changes,
+                      directExecution);
+    }
 
     /**
      * Adds the content that is transformed by the specified {@link ContentTransformer} to
@@ -540,6 +554,14 @@ public interface Repository {
      * @throws StorageException when any internal error occurs.
      */
     CompletableFuture<List<Commit>> history(Revision from, Revision to, String pathPattern, int maxCommits);
+
+    /**
+     * Returns approximate repository stats over the specified rolling window on this replica.
+     * The count is bounded at one more than {@link RepositoryStats#recommendedCount()}.
+     *
+     * @param windowHours the positive window size in hours
+     */
+    CompletableFuture<RepositoryStats> stats(int windowHours);
 
     /**
      * Returns the latest {@link Revision} if there are any {@link Change}s since {@code lastKnownRevision}

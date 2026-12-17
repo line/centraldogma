@@ -33,6 +33,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 
+import org.jspecify.annotations.Nullable;
+
 import com.fasterxml.jackson.core.JsonPointer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableMap;
@@ -69,26 +71,17 @@ final class AppIdentityService {
         return projectInitializer.appIdentityRegistry();
     }
 
-    CompletableFuture<Revision> createToken(Author author, String appId) {
-        return createToken(author, appId, false);
-    }
-
-    CompletableFuture<Revision> createToken(Author author, String appId, boolean isSystemAdmin) {
-        return createToken(author, appId, SECRET_PREFIX + UUID.randomUUID(), isSystemAdmin);
-    }
-
-    CompletableFuture<Revision> createToken(Author author, String appId, String secret) {
-        return createToken(author, appId, secret, false);
-    }
-
-    CompletableFuture<Revision> createToken(Author author, String appId, String secret,
-                                            boolean isSystemAdmin) {
+    CompletableFuture<Revision> createToken(Author author, String appId, @Nullable String secret,
+                                            boolean isSystemAdmin, boolean allowGuestAccess) {
         requireNonNull(author, "author");
         requireNonNull(appId, "appId");
-        requireNonNull(secret, "secret");
+        if (secret == null) {
+            secret = SECRET_PREFIX + UUID.randomUUID();
+        }
         validateSecret(secret);
 
-        final Token newToken = new Token(appId, secret, isSystemAdmin, isSystemAdmin,
+        // A system admin app identity can access any repository, so guest access is implied.
+        final Token newToken = new Token(appId, secret, isSystemAdmin, isSystemAdmin || allowGuestAccess,
                                          UserAndTimestamp.of(author));
         final AppIdentityRegistryTransformer transformer = new AppIdentityRegistryTransformer(
                 (headRevision, tokens) -> {
@@ -330,14 +323,15 @@ final class AppIdentityService {
     }
 
     CompletableFuture<Revision> createCertificate(Author author, String appId, String certificateId,
-                                                  boolean isSystemAdmin) {
+                                                  boolean isSystemAdmin, boolean allowGuestAccess) {
         requireNonNull(author, "author");
         requireNonNull(appId, "appId");
         checkArgument(!isNullOrEmpty(certificateId), "certificateId must not be null or empty");
 
-        // Does not allow guest access for non admin certificate.
+        // A system admin app identity can access any repository, so guest access is implied.
         final CertificateAppIdentity certificate =
-                new CertificateAppIdentity(appId, certificateId, isSystemAdmin, isSystemAdmin,
+                new CertificateAppIdentity(appId, certificateId, isSystemAdmin,
+                                           isSystemAdmin || allowGuestAccess,
                                            UserAndTimestamp.of(author));
         final JsonPointer appIdPath = JsonPointer.compile("/appIds" + encodeSegment(certificate.appId()));
         final JsonPointer certificateIdPath =
@@ -458,5 +452,50 @@ final class AppIdentityService {
                 });
         return appIdentityRegistryRepo.push(INTERNAL_PROJECT_DOGMA, Project.REPO_DOGMA, author, commitSummary,
                                             transformer);
+    }
+
+    CompletableFuture<AppIdentity> updateGuestAccess(Author author, AppIdentity identity,
+                                                     boolean allowGuestAccess) {
+        requireNonNull(author, "author");
+        final String appId = requireNonNull(identity, "identity").appId();
+        final String commitSummary = (allowGuestAccess ? "Allow" : "Disallow") +
+                                     " guest access for app identity: " + appId;
+        final AppIdentityRegistryTransformer transformer = new AppIdentityRegistryTransformer(
+                (headRevision, registry) -> {
+                    final AppIdentity current = registry.get(appId);
+                    if (!current.creation().equals(identity.creation())) {
+                        throw new ChangeConflictException("The app identity was replaced: " + appId);
+                    }
+                    if (current.isDeleted()) {
+                        throw new ChangeConflictException("The app identity is already destroyed: " + appId);
+                    }
+                    if (current.isSystemAdmin()) {
+                        throw new ChangeConflictException(
+                                "System admin app identities always allow guest access: " + appId);
+                    }
+                    if (current.allowGuestAccess() == allowGuestAccess) {
+                        throw new RedundantChangeException(headRevision,
+                                                           "Guest access is already set for: " + appId);
+                    }
+                    final AppIdentity updated;
+                    if (current instanceof Token) {
+                        final String secret = ((Token) current).secret();
+                        assert secret != null;
+                        updated = new Token(appId, secret, false, allowGuestAccess, current.creation(),
+                                            current.deactivation(), current.deletion());
+                    } else {
+                        final String certificateId = ((CertificateAppIdentity) current).certificateId();
+                        updated = new CertificateAppIdentity(appId, certificateId, false, allowGuestAccess,
+                                                             current.creation(), current.deactivation(),
+                                                             current.deletion());
+                    }
+                    return new AppIdentityRegistry(updateMap(registry.appIds(), appId, updated),
+                                                   registry.secrets(), registry.certificateIds());
+                });
+        return appIdentityRegistryRepo.push(INTERNAL_PROJECT_DOGMA, Project.REPO_DOGMA, author, commitSummary,
+                                            transformer)
+                                      .thenCompose(revision -> appIdentityRegistryRepo.fetch(
+                                              INTERNAL_PROJECT_DOGMA, Project.REPO_DOGMA, TOKEN_JSON, revision))
+                                      .thenApply(holder -> holder.object().get(appId));
     }
 }

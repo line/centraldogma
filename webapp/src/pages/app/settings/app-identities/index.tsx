@@ -16,6 +16,7 @@ import { RegenerateAppIdentitySecret } from 'dogma/features/app-identity/Regener
 import { Deferred } from 'dogma/common/components/Deferred';
 import SettingView from 'dogma/features/settings/SettingView';
 import { useAppSelector } from 'dogma/hooks';
+import { ChakraLink } from 'dogma/common/components/ChakraLink';
 
 const AppIdentityPage = () => {
   const systemAdmin = useAppSelector((state) => state.auth.user?.systemAdmin ?? false);
@@ -34,19 +35,19 @@ const AppIdentityPage = () => {
         cell: (info) => {
           const identity = info.row.original;
 
-          if (isToken(identity)) {
-            return identity.secret ? (
-              <SecretWrapper appId={info.getValue()} secret={identity.secret} />
-            ) : (
-              <Text>{info.getValue()}</Text>
-            );
-          }
-
-          if (isCertificate(identity)) {
-            return <CertificateWrapper appId={info.getValue()} certificateId={identity.certificateId} />;
-          }
-
-          return <Text>{info.getValue()}</Text>;
+          return (
+            <Wrap align="center" spacing={1}>
+              <ChakraLink
+                href={`/app/settings/app-identities/${encodeURIComponent(identity.appId)}`}
+                fontWeight="semibold"
+                textDecoration="underline"
+              >
+                {identity.appId}
+              </ChakraLink>
+              {isToken(identity) && identity.secret && <SecretWrapper secret={identity.secret} />}
+              {isCertificate(identity) && <CertificateWrapper certificateId={identity.certificateId} />}
+            </Wrap>
+          );
         },
         header: 'Application ID',
       }),
@@ -57,6 +58,15 @@ const AppIdentityPage = () => {
           </Badge>
         ),
         header: 'Type',
+      }),
+      // A system admin identity always has guest access regardless of the stored flag.
+      columnHelper.accessor((row: AppIdentityDto) => row.systemAdmin || row.allowGuestAccess, {
+        cell: (info) => (
+          <Badge colorScheme={info.getValue() ? 'teal' : 'gray'}>
+            {info.getValue() ? 'Guest access' : 'Registered only'}
+          </Badge>
+        ),
+        header: 'Scope',
       }),
       ...(systemAdmin
         ? [

@@ -1,0 +1,48 @@
+---
+title: Writing configuration
+description: Commit configuration changes together and use a base revision for read-modify-write operations.
+---
+
+# Writing configuration
+
+A commit can apply several changes together. The application identity needs the
+[Write role](../web-ui/access-control.mdx#repository-roles).
+
+## Commit a change
+
+Use a [connected client](connecting.mdx) to add rollout settings to the
+[quickstart repository](../quickstart.mdx).
+
+```java
+import com.linecorp.centraldogma.common.Change;
+
+var config = dogma.forRepo("quickstart", "config");
+var result = config.commit("Add rollout settings",
+                           Change.ofJsonUpsert("/rollout.json", "{\"percentage\":25}"),
+                           Change.ofJsonUpsert("/limits.json", "{\"requestsPerSecond\":100}"))
+                   .push().join();
+System.out.println(result.revision());
+```
+
+Both files are added at the same revision in [repository history](../web-ui.mdx#history-and-revert).
+Use `Change.ofRemoval(path)` to include a file deletion in a commit.
+
+## Write against a revision you read
+
+By default, `push()` uses the current repository head as the base. To toggle a flag based on the value
+you read, pass that revision to `push(baseRevision)`.
+
+```java
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.linecorp.centraldogma.common.Query;
+
+var file = config.file(Query.ofJson("/app.json")).get().join();
+ObjectNode update = file.content().deepCopy();
+update.put("enabled", !update.path("enabled").asBoolean());
+config.commit("Toggle the feature", Change.ofJsonUpsert("/app.json", update))
+      .push(file.revision()).join();
+```
+
+Any intervening commit to the repository advances its head and causes a `ChangeConflictException`,
+even if that commit touched a different file. Read the current file and recalculate the intended
+change before retrying.

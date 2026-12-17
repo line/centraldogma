@@ -1,17 +1,17 @@
 ---
-title: Authentication and access control
-description: Configure SAML or Apache Shiro authentication, project roles, repository permissions and application tokens.
+title: Authentication
+description: Configure SAML or Apache Shiro authentication on a Central Dogma server.
 ---
 
-# Authentication and Access Control
+# Server authentication
 
 Central Dogma provides the following modules to configure its authentication layer:
 
 - `server-auth-saml`, which is based on [OpenSAML](https://wiki.shibboleth.net/confluence/display/OS30/Home)
 - `server-auth-shiro`, which is based on [Apache Shiro](https://shiro.apache.org/)
 
-They are included in the distribution by default so that you can configure the authentication layer with
-the following instruction.
+Both modules ship with the server distribution. After enabling authentication, use
+<span id="access-control" />[Access control](web-ui/access-control.mdx) to grant project and repository roles in the Web UI.
 
 ## Basic authentication configuration
 
@@ -275,114 +275,3 @@ dogma-admin = dogma-admin-secret
 configuration files under the `conf/` directory in the distribution.
 
 :::
-
-## Access Control
-
-One way to configure the access control system for Central Dogma is to use the web UI.
-For remote access to an authenticated server, expose a public HTTPS endpoint on port 443. Either configure the
-server's [HTTPS listener](setup-configuration.mdx#configuring-tls) for port 443 or put a TLS reverse proxy on
-port 443 in front of the configured server port. Then open
-`https://{your-central-dogma-domain-or-ip}:443` in your web browser.
-Use HTTP only for localhost or local development.
-You may configure a project with HTTP APIs, but we recommend the web UI because it is easier and simpler.
-
-Everyone who is logged in is able to create a new project, and he or she would be an owner of the project.
-If you have the right to configure a project, in other words, if you are an owner of the project,
-you can access the configuration UI of the project by clicking the cog icon which is shown on the right
-of the project name.
-
-![Project list with the configuration cog icon](./_images/auth_1.png)
-
-If you click the icon, you can see the configuration UI for a project like below. In this page, you can
-add a user or a token as a member of the project and can also remove them from the project.
-
-![Project configuration UI](./_images/auth_2.png)
-
-When you add a user as a member of the project, you need to choose the role of the member.
-There are 4 user role types in the access control system of Central Dogma, but you can choose one
-of `Owner` and `Member` role in the UI. More information about the role is as follows.
-
-- `System Administrator`
-
-  - the user that all permissions are assigned to, a.k.a 'super user'. Only a system administrator can restore
-    removed project. The system administrators can be configured in `conf/dogma.json` as described the above.
-
-- `Owner` of a project
-
-  - the administrator of a project. A user who creates a project is to be an owner of the project by
-    default. Owners can add a user or a token as an owner or a member of the project, and can create
-    a new repository. Also, they can remove the repository or the project from the system and can
-    configure permissions for each role, member and token.
-
-- `Member` of a project
-
-  - users who can see the configuration of a project, but members are not allowed to change the configuration.
-
-- `Guest` of a project
-
-  - users who is logged in but is neither an owner nor a member of a project. Guests are not allowed to see
-    the configuration of a project.
-
-:::note
-
-Do not forget to make a new `Application Token` before adding a token to a project. `Add a token`
-button would be disabled if there is no token. The cog icon on the right of the `Tokens` title
-brings you to the `Application Token` management page.
-
-:::
-
-You can see the configuration UI for a repository when you click the name of repository in the
-`Repository Permission` list. The following image shows the configuration of the repository called `main`.
-In this page, you can do the followings.
-
-- Changing the role of a member or a token in a project
-- Setting permissions of each role for a repository
-- Setting permissions of a specific member or token for a repository
-
-![Repository permission configuration](./_images/auth_3.png)
-
-Permissions can be specified for a repository only. So a user can configure their repositories with different
-access control levels. There are only two permission types currently, which are `READ` and `WRITE`.
-`WRITE` permission implies `READ` permission, so you cannot give only WRITE permission to a user,
-a token or any role.
-
-Every access of HTTP API will be controlled by the access control system. A request is allowed only if the
-user of the request has sufficient permissions. If permissions for the user are specified in the repository
-configuration, it would be used first to control the request. If it does not exist, permissions for each role
-of the repository would be used to do that.
-
-### Application Token
-
-When a user uses the web UI, he or she should login first to get a token for a new web session. But what
-should a user do when he or she uses one of Central Dogma clients? The user may log in to a Central Dogma
-server via HTTP API and get a session token. But it is inconvenient and the user may write more complicated
-code because the user should log in again when the session token is expired. `Application Token` would be
-useful for this case.
-
-`Application Token` is like a virtual user, so it can have any role in a project. Also, its permissions
-can be specified in a repository configuration like a member. To get a new token, a user can use
-`Application Tokens` menu of the web UI. `Application ID` has to be unique to identify where a client
-request comes from.
-
-![Application token management](./_images/auth_4.png)
-
-Anyone who is logged into the Central Dogma can create a new `Application Token`, and the token is shared
-for everyone. So any owner of a project can add any token to their project. However only both the token
-creator and the system administrator are allowed to deactivate, remove and/or regenerate the token.
-
-If the secret of a token is leaked, the token creator or a system administrator can rotate the secret
-without losing the roles and permissions granted to the application ID:
-
-1. Deactivate the token. The leaked secret is revoked and stops authenticating. Note that it may take
-   a short time for the change to be propagated to the authorization cache of each server.
-2. Regenerate the secret with the `Regenerate secret` button of the web UI or
-   `POST /api/v1/appIdentities/{appId}/secret`. A newly-generated secret is issued to the same
-   application ID, but it does not authenticate yet because the token is still deactivated. A token
-   must be deactivated before its secret is regenerated.
-3. Distribute the new secret to the clients of the token.
-4. Activate the token. The new secret starts authenticating once the activation is propagated to the
-   authorization cache of each server.
-
-There are two levels of a token, which are `System Admin` and `User`. `System Admin` level token can be
-created by only the system administrators. A client who sends a request with the token is allowed to access
-system administrator-level APIs.

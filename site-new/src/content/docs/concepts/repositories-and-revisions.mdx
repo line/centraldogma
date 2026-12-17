@@ -1,0 +1,45 @@
+---
+title: Repositories and revisions
+description: Identify configuration files and read, compare or restore repository snapshots.
+---
+
+# Repositories and revisions
+
+## Project and repository names
+
+A **project** groups related repositories. For example, a project named `quickstart` can have a
+repository named `config` with the file `/app.json`. The client uses all three names to identify the file.
+
+```mermaid
+flowchart TB
+    Project["Project: quickstart"] --> Config["Repository: config"]
+    Project --> Metadata["Internal repository: dogma"]
+    Config --> File["File: /app.json"]
+```
+
+Each project also has an internal repository named `dogma` for metadata such as access rules, mirroring
+settings and credentials. Store application files in a user repository such as `config`.
+
+## Commits and revisions
+
+A **commit** applies one or more file changes together. It records the author, timestamp and message.
+A **revision** is the number that identifies the resulting snapshot of one repository.
+
+In the [quickstart](../quickstart.mdx), adding and editing `/app.json` creates revisions 2 and 3.
+Restoring the repository to the contents of revision 2 creates revision 4.
+
+```mermaid
+flowchart LR
+    R1["r1<br/>Empty repository"] -->|Add file| R2["r2<br/>enabled = false"]
+    R2 -->|Edit file| R3["r3<br/>enabled = true"]
+    R3 -->|Restore r2| R4["r4 (HEAD)<br/>enabled = false"]
+```
+
+A positive revision always refers to the same snapshot of that repository. A negative revision is
+relative to the current head. Use `-1` (HEAD) for the latest revision or `-2` for the one before it.
+Revision numbers are local to a repository. The same number in another repository refers to a different history.
+
+The [Web UI](../web-ui.mdx#history-and-revert) can restore a previous snapshot by creating a new commit.
+In the example, a client reading revision 3 still sees `true` after the restore. Central Dogma exposes
+a linear history per repository.
+For tools that read files over Git HTTP, the repository exposes that history as the `master` branch.

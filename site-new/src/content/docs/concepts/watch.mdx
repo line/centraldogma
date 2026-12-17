@@ -1,0 +1,34 @@
+---
+title: Watch
+description: Receive configuration changes while an application is running.
+---
+
+# Watch
+
+Use a watch when an application should pick up configuration changes while it runs. For example,
+an application can watch a feature flag and read the new value as soon as Central Dogma reports a change.
+
+## What changes trigger a watch
+
+| Watch target | Result |
+| --- | --- |
+| Repository path pattern | A repository revision when matching files have changed since the last observed revision. |
+| File | The updated file contents and revision. |
+| JSONPath query | The updated query result and revision when that result changes. |
+
+For example, a watch on `$.enabled` in `/app.json` sees the change from `false` to `true`.
+Adding a different field leaves the query result unchanged, so the watch continues waiting.
+
+## Initial value and updates
+
+The Java watcher loads the initial value and keeps waiting for changes. It tracks the last
+observed revision and uses it in its next request. This lets Central Dogma hold a request
+until the watched result changes or the request times out.
+
+A timeout without changes causes the Java watcher to send another request for the same revision.
+A watch can skip intermediate revisions. If you need to see every commit, use the
+[repository history](../web-ui.mdx#history-and-revert).
+
+Run the [Java Watch example](../client-java/watching.mdx#watch-a-feature-flag) to see an initial value
+and a change from the Web UI. To wait for the next change from a terminal, use the
+[CLI watch command](../client-cli.mdx#watching-a-file).

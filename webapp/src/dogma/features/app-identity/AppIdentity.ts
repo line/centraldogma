@@ -1,4 +1,6 @@
 import { UserAndTimestamp } from 'dogma/common/UserAndTimestamp';
+import type { ProjectRole } from 'dogma/features/auth/ProjectRole';
+import type { RepositoryRole } from 'dogma/features/auth/RepositoryRole';
 
 export type AppIdentityType = 'TOKEN' | 'CERTIFICATE';
 
@@ -23,6 +25,12 @@ export interface CertificateAppIdentity extends AppIdentity {
 }
 
 export type AppIdentityDto = Token | CertificateAppIdentity;
+
+export interface AppIdentityDetails {
+  identity: AppIdentityDto;
+  projects: Record<string, ProjectRole>;
+  repositories: Record<string, Record<string, RepositoryRole>>;
+}
 
 export const isToken = (identity: AppIdentity): identity is Token => {
   return identity.type === 'TOKEN';

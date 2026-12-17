@@ -1,0 +1,188 @@
+---
+title: Reading configuration
+description: Read a file at a revision, evaluate JSONPath or merge JSON files.
+---
+
+# Reading configuration
+
+Use `get()` when you need a snapshot. Use a [Watcher](watching.mdx) when your application should
+receive changes after startup. The query determines the type returned in each entry.
+
+| What you need | Query |
+| --- | --- |
+| The original text of a file | `Query.ofText(path)` |
+| A JSON document | `Query.ofJson(path)` |
+| One value or subtree of a JSON document | `Query.ofJsonPath(path, expression)` |
+
+The [quickstart](../quickstart.mdx) creates `/app.json` in the `quickstart/config` repository.
+This example uses JSONPath to read its `enabled` property from a [connected client](connecting.mdx).
+
+```java
+import com.linecorp.centraldogma.common.Query;
+import com.linecorp.centraldogma.common.Revision;
+
+var config = dogma.forRepo("quickstart", "config");
+var enabled = config.file(Query.ofJsonPath("/app.json", "$.enabled"));
+var current = enabled.get().join();
+System.out.printf("r%s enabled=%s%n", current.revision().major(), current.content());
+var first = enabled.get(new Revision(2)).join();
+System.out.println(first.content());
+```
+
+The first lookup reads the current value. The second lookup always reads the value at revision 2
+in this repository, so it still returns `false` after you commit `true`.
+
+To resolve environment-specific values on read, see
+[Rendering templates with file fetch](../templates-variables.mdx#rendering-templates-with-file-fetch).
+
+## Getting a file
+
+Select a repository with `forRepo()`, then use `file(query).get()` to read a file at HEAD.
+The following examples share the same repository handle.
+
+```java
+import com.linecorp.centraldogma.common.Entry;
+import com.linecorp.centraldogma.common.Query;
+
+var repository = dogma.forRepo("myProj", "myRepo");
+Entry<String> text = repository.file(Query.ofText("/a.txt")).get().join();
+System.out.println(text.content());
+```
+
+Pass a revision to `get(revision)` to read the file at that revision.
+
+:::note
+
+See [Repositories and revisions](../concepts/repositories-and-revisions.mdx#commits-and-revisions)
+for relative revision numbers.
+
+:::
+
+Use `Query.ofJson()` to read a JSON document as a [Jackson](https://github.com/FasterXML/jackson) `JsonNode`.
+
+```java
+import com.fasterxml.jackson.databind.JsonNode;
+
+Entry<JsonNode> document = repository.file(Query.ofJson("/b.json")).get().join();
+```
+
+Use `Query.ofJsonPath()` to read a specific value or subtree from a JSON document.
+
+```java
+Entry<JsonNode> selected = repository.file(Query.ofJsonPath("/b.json", "$.someValue")).get().join();
+```
+
+The server evaluates `$.someValue` against `/b.json`. Use the same file for the merge examples below.
+
+```json
+{
+  "someObject": {
+    "booleanInSomeObject": true
+  },
+  "someValue": "bar"
+}
+```
+
+The query returns `"bar"`.
+
+:::note
+
+Central Dogma uses [Jayway's JSON path implementation](https://github.com/json-path/JsonPath).
+Refer to their project page for syntax, example and the list of supported functions.
+
+:::
+
+## Getting a merged file
+
+Use `merge(query).get()` to read several JSON files as a single document.
+
+```java
+import java.util.List;
+
+import com.linecorp.centraldogma.common.MergeQuery;
+import com.linecorp.centraldogma.common.MergeSource;
+import com.linecorp.centraldogma.common.MergedEntry;
+
+var sources = List.of(MergeSource.ofRequired("/a.json"),
+                      MergeSource.ofRequired("/b.json"),
+                      MergeSource.ofRequired("/c.json"));
+MergedEntry<JsonNode> merged = repository.merge(MergeQuery.ofJson(sources)).get().join();
+System.out.println(merged.content());
+```
+
+A [MergedEntry](type) contains the JSON result of merging the sources in order. `get()` reads all
+sources at HEAD. Use `get(revision)` to merge the files from an earlier snapshot.
+
+Only merging JSON files is currently supported. The merge happens traversing children in the JSON object
+recursively. In the merge process, the value is simply replaced by the value who has same property name.
+Let's consider that the contents of the `/a.json`, `/b.json` and `/c.json` are as follows:
+
+`/a.json`
+
+```json
+{
+  "someObject": {
+    "nullInSomeObject": null
+  },
+  "someValue": "foo"
+}
+```
+
+`/b.json` is the same file used in [Getting a file](#getting-a-file).
+
+`/c.json`
+
+```json
+{
+  "someObject": {
+    "nullInSomeObject": 100
+  }
+}
+```
+
+Then, the content of the merged entry will be:
+
+```json
+{
+  "someObject": {
+    "nullInSomeObject": 100,
+    "booleanInSomeObject": true
+  },
+  "someValue": "bar"
+}
+```
+
+:::note
+
+If corresponding non-null values have different types, the merge fails with a
+[QueryExecutionException](type). A later value can replace a `null` value.
+
+:::
+
+You can mark some files involved in the merge process as optional.
+
+```java
+var optionalSources = List.of(MergeSource.ofRequired("/a.json"),
+                              MergeSource.ofOptional("/b.json"),
+                              MergeSource.ofRequired("/c.json"));
+MergedEntry<JsonNode> mergedWithOptional =
+        repository.merge(MergeQuery.ofJson(optionalSources)).get().join();
+```
+
+Note that we used `MergeSource.ofOptional("/b.json")`, which tells to include the `/b.json` file only if it
+exists in the repository. If it does not exist, `/a.json` and `/c.json` will be merged sequentially.
+The files specified as required must exist in the repository.
+You will get an [EntryNotFoundException](type) otherwise.
+You will get the [EntryNotFoundException](type) as well when you specify all of the
+files as optional and none of them exists.
+
+As we used `Query.ofJsonPath()` in [Getting a file](#getting-a-file), you can use `MergeQuery.ofJsonPath()` to
+retrieve the result of JSON path evaluation of the [MergedEntry](type).
+
+```java
+MergedEntry<JsonNode> selectedFromMerge =
+        repository.merge(MergeQuery.ofJsonPath(optionalSources, "$.someValue")).get().join();
+```
+
+Central Dogma server will apply the JSON path expression `$.someValue` to the content of the
+[MergedEntry](type), and return the query result to the client.

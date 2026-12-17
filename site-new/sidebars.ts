@@ -1,30 +1,60 @@
 import type { SidebarsConfig } from '@docusaurus/plugin-content-docs';
 
-// This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
-
-// The order follows the Sphinx toctree, with additional guides. The restructured information
-// architecture lands page by page once the content is rewritten.
 const sidebars: SidebarsConfig = {
   docsSidebar: [
     'index',
+    'quickstart',
     {
       type: 'category',
-      label: 'Setting up',
-      link: { type: 'generated-index', title: 'Setting up' },
+      label: 'Concepts',
+      link: { type: 'doc', id: 'concepts' },
+      items: [
+        'concepts/repositories-and-revisions',
+        'concepts/watch',
+        'concepts/replication',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Server Configuration',
+      link: {
+        type: 'generated-index',
+        slug: '/category/setting-up',
+        description: 'Install and configure Central Dogma servers.',
+      },
       items: [
         'setup-installation',
         'setup-configuration',
+        'auth',
         'encryption-at-rest',
+        'known-issues',
       ],
     },
-    'concepts',
+    {
+      type: 'category',
+      label: 'Web UI',
+      link: { type: 'doc', id: 'web-ui' },
+      items: [
+        'web-ui/access-control',
+        'mirroring',
+        'templates-variables',
+        'xds',
+      ],
+    },
+    {
+      type: 'category',
+      label: 'Java client library',
+      link: { type: 'doc', id: 'client-java' },
+      items: [
+        'client-java/connecting',
+        'client-java/reading',
+        'client-java/watching',
+        'client-java/writing',
+        'client-java/spring-boot',
+      ],
+    },
     'client-cli',
-    'client-java',
-    'templates-variables',
-    'mirroring',
-    'xds',
-    'auth',
-    'known-issues',
+    'client-java/spring-cloud-config',
   ],
 };
 

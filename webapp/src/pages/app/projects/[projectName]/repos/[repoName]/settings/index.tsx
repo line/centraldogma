@@ -17,6 +17,7 @@
 import { useRouter } from 'next/router';
 import RepositorySettingsView from 'dogma/features/repo/settings/RepositorySettingsView';
 import { ProjectRolesForm } from 'dogma/features/repo/roles/ProjectRolesForm';
+import { allowsPublicRepositories } from 'dogma/features/project/ProjectMetadataDto';
 
 const RepositorySettingsPage = () => {
   const router = useRouter();
@@ -24,13 +25,14 @@ const RepositorySettingsPage = () => {
   const repoName = router.query.repoName ? (router.query.repoName as string) : '';
   return (
     <>
-      <RepositorySettingsView projectName={projectName} repoName={repoName} currentTab={'roles'}>
+      <RepositorySettingsView projectName={projectName} repoName={repoName} currentTab="Roles & Visibility">
         {(metadata) => (
           <>
             <ProjectRolesForm
               projectName={projectName}
               repoName={repoName}
               projectRoles={metadata?.repos[repoName]?.roles.projects}
+              allowPublicRepositories={allowsPublicRepositories(metadata)}
             />
           </>
         )}

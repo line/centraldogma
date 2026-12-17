@@ -37,18 +37,29 @@ applications access Central Dogma repositories instead:
 
 ## Setting up a mirror
 
-First, you need to create a credential to access the Git repository. You can create a project-wide credential
-via project settings or a repository-specific credential via repository settings.
+If the Git repository requires authentication, create a credential first. Open **Credentials** in
+project settings to share it across repositories, or open **Credentials** in repository settings
+to use it for one repository.
 
 Currently, you can use SSH key authentication, password-based authentication, or access token-based authentication.
 
 ### Setting up a mirroring task
 
-You can set up a mirroring task via repository settings.
+Open **Repository Settings** for the destination repository with the [Admin role](web-ui/access-control.mdx#repository-roles).
+Select **Mirrors**, then click **New Mirror**.
 
-![Setting up a mirroring task](./_images/mirroring_1.png)
+![The repository's Mirrors tab with the New Mirror button](./_images/web-ui/repository-mirrors.webp)
 
-Here is the properties of the mirroring task:
+To import files from Git, choose **Remote to Central Dogma**. Enter a **Mirror ID**, select the remote
+scheme and fill in the **repo**, **branch** and **path** fields. Select the credential if the remote
+requires one. Use **Local path** to choose where the files will appear in Central Dogma.
+
+![The New Mirror form with the Git repository, branch and destination path fields](./_images/web-ui/new-mirror-form.webp)
+
+Turn on **Enable mirror?** to enable the task, then click **Create a new mirror**. It appears in the
+repository's **Mirrors** table.
+
+The fields below control which files the task imports and when it runs.
 
 - `Mirror ID`
 
@@ -87,13 +98,12 @@ Here is the properties of the mirroring task:
 
   - `branch`
 
-    - the branch name of the remote Git repository. If unspecified, the default branch of the remote
-      Git repository is used.
+    - the source branch. The Web UI starts with `main`. Enter the branch you want to mirror if it
+      has another name.
 
   - `path`
 
-    - the path of the remote Git repository. If unspecified, the whole content of
-      the remote Git repository is mirrored.
+    - the directory in the source repository to mirror. Use `/` to mirror from its root.
 
 - `Credential`
 
@@ -104,6 +114,15 @@ Here is the properties of the mirroring task:
   - a [gitignore](https://git-scm.com/docs/gitignore) specifies files that should be excluded from mirroring.
     The type of gitignore can either be a string containing the entire file (e.g. `/filename.txt\ndirectory`) or an array
     of strings where each line represents a single pattern.
+
+- `Preserve upstream commit history`
+
+  - disabled by default. See [Upstream commit options](#upstream-commit-options).
+
+- `Publish tags for upstream commits`
+
+  - disabled by default. Requires `Preserve upstream commit history`. See
+    [Upstream commit options](#upstream-commit-options).
 
 - `Zone` (Displayed only if `zone` in the [configuration](setup-configuration.mdx) is configured)
 
@@ -117,6 +136,55 @@ Here is the properties of the mirroring task:
 - `Enable mirror`
 
   - whether the mirroring task is enabled.
+
+### Upstream commit options
+
+#### Preserve upstream commit history
+
+- **Default snapshot**: Central Dogma mirrors the HEAD of the configured branch as one revision instead
+  of replaying individual commits.
+- **Preserved history**: Central Dogma follows the configured branch's first-parent history, including
+  merge commits. The initial fetch is limited to 50 generations. Later runs replay every new commit
+  when Central Dogma can resume from the previously mirrored remote HEAD.
+
+Each merge revision contains the merged tree, including conflict resolutions. Commits made only on a
+merged feature branch are not replayed separately.
+
+Enabling history on an existing mirror does not backfill commits already represented by its current
+snapshot. Later upstream changes are preserved.
+
+#### Publish tags for upstream commits
+
+`Publish tags for upstream commits` records the upstream SHA-1 on each mirrored revision and publishes
+it as a lightweight `refs/tags/dogma-<remote SHA-1>` tag. It requires `Preserve upstream commit history`
+to be enabled on the same mirror. If the tag already exists, it moves to the latest revision mirrored
+from that upstream commit. Tag publishing works for both file-based and encrypted repositories.
+
+Enabling tag publishing later does not tag earlier Central Dogma revisions. The next mirrored remote
+HEAD and later upstream commits receive tags.
+
+Central Dogma serves these tags over Git HTTP, so applications can use them as Git labels:
+
+```yaml
+# Spring Cloud Config Server -> Central Dogma
+spring.cloud.config.server.git.uri: https://centraldogma.example.com/myproject/config-repo.git
+spring.cloud.config.server.git.username: dogma # Use this literal. The password is an access token.
+
+# Client
+spring.cloud.config.label: dogma-3f2a1c9e8b7d6540a1b2c3d4e5f60718293a4b5c
+```
+
+#### Limitations
+
+- Central Dogma produces one snapshot at the current remote HEAD when the previously mirrored commit is
+  outside the fetched first-parent history, such as after a rewrite or cache loss. Cache recovery checks
+  the latest 50 generations. With tag publishing enabled, the snapshot receives a tag for that remote HEAD only.
+- With history preservation enabled, a remote commit outside the mirrored path still creates a revision
+  because it advances the mirror state to that upstream commit.
+- Only one mirror targeting a repository may preserve upstream commit history. If tag publishing is
+  enabled, it must be enabled on that same mirror.
+- Both options are available only for remote-to-local Git mirrors.
+- During an upgrade, enable either option only after every replica supports it.
 
 ## Central Dogma to Central Dogma mirroring
 
