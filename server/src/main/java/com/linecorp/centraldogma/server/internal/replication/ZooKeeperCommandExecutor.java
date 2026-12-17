@@ -43,8 +43,11 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 import org.apache.curator.RetryPolicy;
@@ -56,6 +59,7 @@ import org.apache.curator.framework.recipes.cache.PathChildrenCacheEvent;
 import org.apache.curator.framework.recipes.cache.PathChildrenCacheListener;
 import org.apache.curator.framework.recipes.leader.LeaderSelector;
 import org.apache.curator.framework.recipes.leader.LeaderSelectorListener;
+import org.apache.curator.framework.recipes.leader.Participant;
 import org.apache.curator.framework.recipes.locks.InterProcessMutex;
 import org.apache.curator.framework.state.ConnectionState;
 import org.apache.curator.retry.RetryForever;
@@ -156,6 +160,7 @@ public final class ZooKeeperCommandExecutor
 
     // Failing to acquire a lock is a critical problem, so we wait as much as we can.
     private long lockTimeoutNanos = TimeUnit.MINUTES.toNanos(1);
+    private long leaderIdUpdateIntervalMillis = TimeUnit.SECONDS.toMillis(10);
 
     private volatile EmbeddedZooKeeper quorumPeer;
     private volatile CuratorFramework curator;
@@ -172,6 +177,24 @@ public final class ZooKeeperCommandExecutor
     private volatile ExecutorService zoneLeaderSelectorExecutor;
     @Nullable
     private volatile LeaderSelector zoneLeaderSelector;
+    // LeaderSelector.getLeader() sends a request to ZooKeeper and may block while the connection is lost,
+    // so the observed leader IDs are updated by this executor and the gauges only read the last values.
+    @Nullable
+    private volatile ScheduledExecutorService leaderIdUpdater;
+    // The ID of the replica which is observed as the leader. -1 if unknown.
+    private volatile int leaderId = -1;
+    // The ID of the replica which is observed as the zone leader. -1 if unknown.
+    private volatile int zoneLeaderId = -1;
+    // Whether the connection to ZooKeeper is available. While it is not, the leader is unknown.
+    // Note that LeaderSelector.getLeader() does not fail but keeps retrying while the connection is lost
+    // because the retry policy is RETRY_POLICY_ALWAYS, so the connection state is tracked separately.
+    private volatile boolean leaderIdObservable;
+    private final AtomicBoolean leaderIdUpdatePending = new AtomicBoolean();
+    // Guards leaderIdGeneration and the updates of leaderId and zoneLeaderId by a lookup.
+    private final Object leaderIdLock = new Object();
+    // Incremented whenever the connection to ZooKeeper is lost, so that a lookup which started before
+    // the disconnection does not publish the leader ID it got from the previous connection.
+    private long leaderIdGeneration;
     private volatile boolean createdParentNodes;
     private volatile boolean starting;
     private volatile boolean canReplicate;
@@ -183,7 +206,9 @@ public final class ZooKeeperCommandExecutor
 
         @Override
         public void stateChanged(CuratorFramework client, ConnectionState newState) {
-            //ignore
+            logger.info("The connection state of the leader selector has been changed to {}: {}",
+                        newState, replicaId());
+            onConnectionStateChanged(newState);
         }
 
         @Override
@@ -195,6 +220,7 @@ public final class ZooKeeperCommandExecutor
             }
 
             logger.info("Taking leadership: {}", replicaId());
+            updateLeaderIdsLater();
             try {
                 hasLeadership = true;
                 if (listenerInfo.onTakeLeadership != null) {
@@ -225,6 +251,7 @@ public final class ZooKeeperCommandExecutor
             } finally {
                 hasLeadership = false;
                 logger.info("Releasing leadership: {}", replicaId());
+                updateLeaderIdsLater();
                 if (listenerInfo.onReleaseLeadership != null) {
                     listenerInfo.onReleaseLeadership.run();
                 }
@@ -335,7 +362,9 @@ public final class ZooKeeperCommandExecutor
 
         @Override
         public void stateChanged(CuratorFramework client, ConnectionState newState) {
-            //ignore
+            logger.info("The connection state of the zone {} leader selector has been changed to {}: {}",
+                        zone, newState, replicaId());
+            onConnectionStateChanged(newState);
         }
 
         @Override
@@ -347,6 +376,7 @@ public final class ZooKeeperCommandExecutor
             }
 
             logger.info("Taking the {} zone leadership: {}", zone, replicaId());
+            updateLeaderIdsLater();
             try {
                 hasLeadership = true;
                 if (listenerInfo.onTakeZoneLeadership != null) {
@@ -364,6 +394,7 @@ public final class ZooKeeperCommandExecutor
             } finally {
                 hasLeadership = false;
                 logger.info("Releasing the zone {} leadership: {}", zone, replicaId());
+                updateLeaderIdsLater();
                 if (listenerInfo.onReleaseZoneLeadership != null) {
                     listenerInfo.onReleaseZoneLeadership.run();
                 }
@@ -471,6 +502,16 @@ public final class ZooKeeperCommandExecutor
                  .tag("zone", zone)
                  .register(meterRegistry);
         }
+        Gauge.builder("replica.leader.id", this, self -> self.leaderIdObservable ? self.leaderId : -1)
+             .description("The ID of the replica which is observed as the leader, or -1 if unknown")
+             .register(meterRegistry);
+        if (onTakeZoneLeadership != null) {
+            Gauge.builder("replica.zone.leader.id", this,
+                          self -> self.leaderIdObservable ? self.zoneLeaderId : -1)
+                 .description("The ID of the replica which is observed as the zone leader, or -1 if unknown")
+                 .tag("zone", zone)
+                 .register(meterRegistry);
+        }
         Gauge.builder("replica.last.replayed.revision", this, self -> self.lastReplayedRevision)
              .register(meterRegistry);
     }
@@ -544,8 +585,11 @@ public final class ZooKeeperCommandExecutor
                             new DefaultThreadFactory("zookeeper-leader-selector", true)),
                     "zkLeaderSelector");
 
+            leaderIdObservable = true;
             leaderSelector = new LeaderSelector(curator, absolutePath(LEADER_PATH),
                                                 leaderSelectorExecutor, oldLogRemover);
+            // Store the replica ID in the leader node so that other replicas can tell who the leader is.
+            leaderSelector.setId(String.valueOf(replicaId()));
             leaderSelector.start();
 
             if (onTakeZoneLeadership != null) {
@@ -560,8 +604,15 @@ public final class ZooKeeperCommandExecutor
                 assert zone != null;
                 zoneLeaderSelector = new LeaderSelector(curator, absolutePath(LEADER_PATH, zone),
                                                         zoneLeaderSelectorExecutor, zonePluginsRunner);
+                zoneLeaderSelector.setId(String.valueOf(replicaId()));
                 zoneLeaderSelector.start();
             }
+
+            final ScheduledExecutorService leaderIdUpdater = Executors.newSingleThreadScheduledExecutor(
+                    new DefaultThreadFactory("zookeeper-leader-id-updater", true));
+            leaderIdUpdater.scheduleWithFixedDelay(this::updateLeaderIds, 0, leaderIdUpdateIntervalMillis,
+                                                   TimeUnit.MILLISECONDS);
+            this.leaderIdUpdater = leaderIdUpdater;
 
             // Start the delegate.
             // The delegate is StandaloneCommandExecutor, which will be quite fast to start.
@@ -782,6 +833,137 @@ public final class ZooKeeperCommandExecutor
         zkProps.setProperty(key, cfg.additionalProperties().getOrDefault(key, defaultValue));
     }
 
+    @VisibleForTesting
+    void onConnectionStateChanged(ConnectionState newState) {
+        if (newState.isConnected()) {
+            leaderIdObservable = true;
+            // The leader may have been changed while disconnected.
+            updateLeaderIdsLater();
+        } else {
+            // SUSPENDED or LOST. An update in progress, if any, will keep retrying until reconnected,
+            // so mark the leader as unknown here and discard its result.
+            synchronized (leaderIdLock) {
+                leaderIdGeneration++;
+                leaderIdObservable = false;
+                leaderId = -1;
+                zoneLeaderId = -1;
+            }
+        }
+    }
+
+    private void updateLeaderIdsLater() {
+        final ScheduledExecutorService leaderIdUpdater = this.leaderIdUpdater;
+        if (leaderIdUpdater == null) {
+            return;
+        }
+        if (!leaderIdUpdatePending.compareAndSet(false, true)) {
+            // An update is already scheduled; do not pile up the updates while ZooKeeper is unavailable.
+            return;
+        }
+        try {
+            leaderIdUpdater.execute(this::updateLeaderIds);
+        } catch (RejectedExecutionException ignored) {
+            // Stopped.
+            leaderIdUpdatePending.set(false);
+        }
+    }
+
+    private void updateLeaderIds() {
+        leaderIdUpdatePending.set(false);
+        updateLeaderId(leaderSelector, false, "leader");
+        final LeaderSelector zoneLeaderSelector = this.zoneLeaderSelector;
+        if (zoneLeaderSelector != null) {
+            updateLeaderId(zoneLeaderSelector, true, "zone " + zone + " leader");
+        }
+    }
+
+    @VisibleForTesting
+    void updateLeaderId(LeaderSelector selector, boolean zoneLeader, String name) {
+        final long generation = leaderIdGeneration();
+        // Look up outside the lock because it may block while the connection is lost.
+        final int newLeaderId = observeLeaderId(selector, name);
+        publishLeaderId(generation, zoneLeader, newLeaderId, selector, name);
+    }
+
+    private long leaderIdGeneration() {
+        synchronized (leaderIdLock) {
+            return leaderIdGeneration;
+        }
+    }
+
+    /**
+     * Updates the observed leader ID with the result of a lookup which started at the specified
+     * {@code generation}. The result is discarded if the connection to ZooKeeper has been lost since then.
+     */
+    private void publishLeaderId(long generation, boolean zoneLeader, int newLeaderId,
+                                 LeaderSelector selector, String name) {
+        final int oldLeaderId;
+        synchronized (leaderIdLock) {
+            if (generation != leaderIdGeneration) {
+                // The result may be stale. The lookup after reconnection will update it.
+                return;
+            }
+            if (zoneLeader) {
+                oldLeaderId = zoneLeaderId;
+                zoneLeaderId = newLeaderId;
+            } else {
+                oldLeaderId = leaderId;
+                leaderId = newLeaderId;
+            }
+        }
+        if (newLeaderId != oldLeaderId) {
+            logger.info("The {} has been changed from {} to {} (replica: {}, participants: {})",
+                        name, oldLeaderId, newLeaderId, replicaId(), participants(selector));
+        }
+    }
+
+    /**
+     * Returns the ID of the replica which is the leader of the specified {@link LeaderSelector},
+     * or {@code -1} if unknown.
+     */
+    private int observeLeaderId(LeaderSelector selector, String name) {
+        try {
+            return participantId(selector.getLeader());
+        } catch (InterruptedException e) {
+            // Stopping.
+            Thread.currentThread().interrupt();
+            return -1;
+        } catch (Exception e) {
+            logger.debug("Failed to get the {} (replica: {})", name, replicaId(), e);
+            return -1;
+        }
+    }
+
+    /**
+     * Returns the participants of the specified {@link LeaderSelector} for logging.
+     * The first element is the leader and the rest are in the order they will receive the leadership.
+     */
+    private static Object participants(LeaderSelector selector) {
+        try {
+            return selector.getParticipants();
+        } catch (Exception e) {
+            if (e instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
+            logger.debug("Failed to get the participants", e);
+            return "unknown";
+        }
+    }
+
+    @VisibleForTesting
+    static int participantId(Participant participant) {
+        if (!participant.isLeader()) {
+            // No leader.
+            return -1;
+        }
+        try {
+            return Integer.parseInt(participant.getId());
+        } catch (NumberFormatException e) {
+            // A replica of an older version which does not store its ID in the leader node.
+            return -1;
+        }
+    }
+
     private void stopLater() {
         // Stop from other thread so that it does not get stuck
         // when this method runs on an executor thread.
@@ -794,6 +976,12 @@ public final class ZooKeeperCommandExecutor
         canReplicate = false;
         // Stop accepting new replay logs.
         listenerInfo = null;
+
+        final ScheduledExecutorService leaderIdUpdater = this.leaderIdUpdater;
+        if (leaderIdUpdater != null) {
+            // Interrupt the update in progress, if any, because it may be waiting for ZooKeeper.
+            leaderIdUpdater.shutdownNow();
+        }
 
         logger.info("Stopping the worker threads");
         boolean interrupted = shutdown(executor);
@@ -853,6 +1041,10 @@ public final class ZooKeeperCommandExecutor
                         } finally {
                             // Cached locks are bound to the Curator client that was just closed.
                             mutexMap.clear();
+                            interrupted |= shutdown(leaderIdUpdater);
+                            leaderIdObservable = false;
+                            leaderId = -1;
+                            zoneLeaderId = -1;
                             try {
                                 if (quorumPeer != null) {
                                     final long peerId = quorumPeer.getId();
@@ -1345,5 +1537,15 @@ public final class ZooKeeperCommandExecutor
     @VisibleForTesting
     public void setLockTimeoutMillis(long lockTimeoutMillis) {
         lockTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(lockTimeoutMillis);
+    }
+
+    /**
+     * Sets the interval of updating the observed leader IDs. Must be called before {@link #start()}.
+     */
+    @VisibleForTesting
+    void setLeaderIdUpdateIntervalMillis(long leaderIdUpdateIntervalMillis) {
+        checkArgument(leaderIdUpdateIntervalMillis > 0,
+                      "leaderIdUpdateIntervalMillis: %s (expected: > 0)", leaderIdUpdateIntervalMillis);
+        this.leaderIdUpdateIntervalMillis = leaderIdUpdateIntervalMillis;
     }
 }
