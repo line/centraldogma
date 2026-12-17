@@ -20,9 +20,6 @@ import static io.fabric8.kubernetes.client.Config.KUBERNETES_DISABLE_AUTO_CONFIG
 import static java.util.Objects.requireNonNull;
 
 import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 import org.jspecify.annotations.Nullable;
 
@@ -34,7 +31,7 @@ import com.linecorp.centraldogma.server.plugin.Plugin;
 import com.linecorp.centraldogma.server.plugin.PluginContext;
 import com.linecorp.centraldogma.server.plugin.PluginTarget;
 import com.linecorp.centraldogma.server.storage.project.Project;
-import com.linecorp.centraldogma.server.storage.repository.MetaRepository;
+import com.linecorp.centraldogma.xds.internal.XdsResourceManager;
 
 /**
  * A plugin that fetches Kubernetes endpoints from Central Dogma and provides them to the control plane.
@@ -48,8 +45,8 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
     @Nullable
     private XdsKubernetesEndpointFetchingService fetchingService;
 
-    private final XdsCredentials credentials = new XdsCredentials();
-    private boolean credentialListenerRegistered;
+    @Nullable
+    private XdsResourceManager xdsResourceManager;
 
     @Override
     public PluginTarget target(CentralDogmaConfig config) {
@@ -65,20 +62,14 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
         context.internalProjectInitializer().initialize(INTERNAL_PROJECT_XDS);
 
         final Project xdsProject = context.projectManager().get(INTERNAL_PROJECT_XDS);
-        registerCredentialListener(xdsProject.metaRepo());
-        try {
-            credentials.initialized().get(60, TimeUnit.SECONDS);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("Interrupted while loading xDS credentials", e);
-        } catch (ExecutionException e) {
-            throw new IllegalStateException("Failed to load xDS credentials", e);
-        } catch (TimeoutException e) {
-            throw new IllegalStateException("Timed out waiting for initial xDS credentials", e);
+        XdsResourceManager xdsResourceManager = this.xdsResourceManager;
+        if (xdsResourceManager == null) {
+            xdsResourceManager = new XdsResourceManager(xdsProject, context.commandExecutor());
+            this.xdsResourceManager = xdsResourceManager;
         }
-
         fetchingService = new XdsKubernetesEndpointFetchingService(
-                xdsProject, context.commandExecutor(), context.meterRegistry(), credentials);
+                xdsProject, context.commandExecutor(), context.meterRegistry(),
+                xdsResourceManager.credentials());
         fetchingService.start();
         return UnmodifiableFuture.completedFuture(null);
     }
@@ -96,14 +87,6 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
     @Override
     public Class<?> configType() {
         return getClass();
-    }
-
-    synchronized void registerCredentialListener(MetaRepository metaRepository) {
-        if (!credentialListenerRegistered) {
-            // RepositoryListener has no removal API, so keep one listener for this plugin instance.
-            metaRepository.addListener(credentials);
-            credentialListenerRegistered = true;
-        }
     }
 
     @Override

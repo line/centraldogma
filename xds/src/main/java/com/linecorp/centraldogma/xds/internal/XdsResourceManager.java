@@ -57,6 +57,7 @@ import com.linecorp.centraldogma.server.storage.project.Project;
 import com.linecorp.centraldogma.server.storage.repository.Repository;
 import com.linecorp.centraldogma.xds.endpoint.v1.LocalityLbEndpoint;
 import com.linecorp.centraldogma.xds.k8s.v1.KubernetesEndpointAggregator;
+import com.linecorp.centraldogma.xds.k8s.v1.XdsCredentials;
 
 public final class XdsResourceManager {
 
@@ -137,6 +138,7 @@ public final class XdsResourceManager {
 
     private final Project xdsProject;
     private final CommandExecutor commandExecutor;
+    private final XdsCredentials credentials;
 
     /**
      * Creates a new instance.
@@ -144,6 +146,7 @@ public final class XdsResourceManager {
     public XdsResourceManager(Project xdsProject, CommandExecutor commandExecutor) {
         this.xdsProject = requireNonNull(xdsProject, "xdsProject");
         this.commandExecutor = requireNonNull(commandExecutor, "commandExecutor");
+        credentials = new XdsCredentials(xdsProject.metaRepo());
     }
 
     public Project xdsProject() {
@@ -152,6 +155,10 @@ public final class XdsResourceManager {
 
     public CommandExecutor commandExecutor() {
         return commandExecutor;
+    }
+
+    public XdsCredentials credentials() {
+        return credentials;
     }
 
     public static String fileName(String group, String resourceName) {

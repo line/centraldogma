@@ -18,7 +18,8 @@ package com.linecorp.centraldogma.xds.k8s.v1;
 import static com.linecorp.centraldogma.server.internal.storage.InternalProjectConstants.INTERNAL_PROJECT_XDS;
 
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -32,13 +33,32 @@ import com.linecorp.centraldogma.internal.Jackson;
 import com.linecorp.centraldogma.server.credential.Credential;
 import com.linecorp.centraldogma.server.internal.credential.AccessTokenCredential;
 import com.linecorp.centraldogma.server.internal.storage.repository.RepositoryMetadataException;
+import com.linecorp.centraldogma.server.storage.repository.MetaRepository;
 import com.linecorp.centraldogma.server.storage.repository.RepositoryListener;
 
-final class XdsCredentials implements RepositoryListener {
+/**
+ * Maintains a snapshot of xDS credentials from the metadata repository.
+ */
+public final class XdsCredentials implements RepositoryListener {
 
     private static final Logger logger = LoggerFactory.getLogger(XdsCredentials.class);
-    private final CompletableFuture<Void> initialized = new CompletableFuture<>();
+    private final CountDownLatch initialized = new CountDownLatch(1);
     private volatile Snapshot snapshot = new Snapshot(ImmutableMap.of(), ImmutableMap.of());
+
+    /**
+     * Creates a new instance and waits for the initial credential snapshot from the specified repository.
+     */
+    public XdsCredentials(MetaRepository metaRepository) {
+        metaRepository.addListener(this);
+        try {
+            if (!initialized.await(60, TimeUnit.SECONDS)) {
+                throw new IllegalStateException("Timed out waiting for initial xDS credentials");
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while loading xDS credentials", e);
+        }
+    }
 
     @Override
     public String pathPattern() {
@@ -62,40 +82,24 @@ final class XdsCredentials implements RepositoryListener {
             }
         });
         snapshot = new Snapshot(credentials.build(), errors.build());
-        initialized.complete(null);
+        initialized.countDown();
     }
 
-    CompletableFuture<Void> initialized() {
-        return initialized;
-    }
-
-    CompletableFuture<AccessTokenCredential> credential(String name) {
+    AccessTokenCredential accessToken(String name) {
         final Snapshot current = snapshot;
         final String error = current.errors.get(name);
         if (error != null) {
-            return CompletableFuture.failedFuture(new RepositoryMetadataException(error));
+            throw new RepositoryMetadataException(error);
         }
         final Credential credential = current.credentials.get(name);
         if (credential == null) {
-            return CompletableFuture.failedFuture(new EntryNotFoundException("credential not found: " + name));
+            throw new EntryNotFoundException("credential not found: " + name);
         }
-        return CompletableFuture.completedFuture(credential)
-                                .thenApply(XdsCredentials::requireAccessToken);
-    }
-
-    static AccessTokenCredential requireAccessToken(Credential credential) {
         if (!(credential instanceof AccessTokenCredential)) {
             throw new IllegalArgumentException("credential must be an access token: " +
                                                credential.withoutSecret());
         }
         return (AccessTokenCredential) credential;
-    }
-
-    String accessToken(String name) {
-        final Credential credential = snapshot.credentials.get(name);
-        // A removed or invalid credential must not keep supplying its previous token.
-        return credential instanceof AccessTokenCredential ?
-               ((AccessTokenCredential) credential).accessToken() : "";
     }
 
     private static final class Snapshot {

@@ -16,6 +16,7 @@
 package com.linecorp.centraldogma.xds.k8s.v1;
 
 import static com.google.common.collect.ImmutableList.toImmutableList;
+import static com.linecorp.centraldogma.internal.CredentialUtil.credentialFile;
 import static com.linecorp.centraldogma.internal.CredentialUtil.credentialName;
 import static com.linecorp.centraldogma.server.internal.storage.InternalProjectConstants.INTERNAL_PROJECT_XDS;
 import static com.linecorp.centraldogma.xds.endpoint.v1.XdsEndpointServiceTest.checkEndpointsViaDiscoveryRequest;
@@ -56,6 +57,7 @@ import com.linecorp.armeria.common.HttpMethod;
 import com.linecorp.armeria.common.HttpStatus;
 import com.linecorp.armeria.common.MediaType;
 import com.linecorp.armeria.common.RequestHeaders;
+import com.linecorp.centraldogma.common.Author;
 import com.linecorp.centraldogma.common.Change;
 import com.linecorp.centraldogma.common.Entry;
 import com.linecorp.centraldogma.common.Query;
@@ -337,6 +339,37 @@ class XdsKubernetesServiceTest {
                 dogma.httpClient().blocking().execute(headers, XdsTestUtil.toYaml(aggregator));
         assertOk(response);
         assertThat(response.contentUtf8()).contains("overprovisioningFactor: 200");
+    }
+
+    @CsvSource({ "true", "false" })
+    @ParameterizedTest
+    void previewUsesUpdatedCredentials(boolean repositoryCredential) throws IOException {
+        final String credentialId = repositoryCredential ? "preview-repo-credential"
+                                                         : "preview-project-credential";
+        final String name = repositoryCredential ? credentialName(INTERNAL_PROJECT_XDS, "foo", credentialId)
+                                                 : credentialName(INTERNAL_PROJECT_XDS, credentialId);
+        final Repository metaRepository = dogma.projectManager().get(INTERNAL_PROJECT_XDS).metaRepo();
+        final String body = XdsTestUtil.toYaml(aggregator("preview-credential-test", credentialId));
+        final RequestHeaders headers =
+                RequestHeaders.builder(HttpMethod.POST,
+                                       "/api/v1/xds/groups/foo/k8s/endpointAggregators:preview")
+                              .set(HttpHeaderNames.AUTHORIZATION, "Bearer anonymous")
+                              .contentType(MediaType.parse("application/yaml"))
+                              .build();
+
+        for (String token : List.of("initial-preview-token", "updated-preview-token")) {
+            metaRepository.commit(Revision.HEAD, 0, Author.DEFAULT, "Update preview credential",
+                                  List.of(Change.ofJsonUpsert(credentialFile(name), Jackson.valueToTree(
+                                          new AccessTokenCredential(name, token))))).join();
+            // Credential snapshots are updated asynchronously after the commit.
+            await().untilAsserted(() -> {
+                dispatcher.queue().clear();
+                assertOk(dogma.httpClient().blocking().execute(headers, body));
+                assertThat(dispatcher.queue()).anySatisfy(request ->
+                        assertThat(request.getHeaders().get(HttpHeaderNames.AUTHORIZATION.toString()))
+                                .isEqualTo("Bearer " + token));
+            });
+        }
     }
 
     @Test

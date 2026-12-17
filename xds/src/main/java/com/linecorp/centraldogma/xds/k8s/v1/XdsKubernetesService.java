@@ -31,7 +31,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -61,7 +60,7 @@ import com.linecorp.centraldogma.common.Author;
 import com.linecorp.centraldogma.common.EntryNotFoundException;
 import com.linecorp.centraldogma.common.RepositoryRole;
 import com.linecorp.centraldogma.common.Revision;
-import com.linecorp.centraldogma.server.storage.repository.MetaRepository;
+import com.linecorp.centraldogma.server.internal.storage.repository.RepositoryMetadataException;
 import com.linecorp.centraldogma.xds.internal.RequiresXdsGroupRole;
 import com.linecorp.centraldogma.xds.internal.XdsResourceManager;
 
@@ -71,7 +70,6 @@ import io.envoyproxy.envoy.config.endpoint.v3.ClusterLoadAssignment.Policy.DropO
 import io.envoyproxy.envoy.config.endpoint.v3.LocalityLbEndpoints;
 import io.fabric8.kubernetes.client.Config;
 import io.fabric8.kubernetes.client.ConfigBuilder;
-import io.fabric8.kubernetes.client.OAuthTokenProvider;
 
 /**
  * Annotated service object for managing Kubernetes endpoint aggregators.
@@ -114,12 +112,14 @@ public final class XdsKubernetesService {
     private static final long PREVIEW_TIMEOUT_SECONDS = 5;
 
     private final XdsResourceManager xdsResourceManager;
+    private final XdsCredentials credentials;
 
     /**
      * Creates a new instance.
      */
     public XdsKubernetesService(XdsResourceManager xdsResourceManager) {
         this.xdsResourceManager = xdsResourceManager;
+        credentials = xdsResourceManager.credentials();
     }
 
     /**
@@ -280,13 +280,12 @@ public final class XdsKubernetesService {
                     XdsResourceManager.errorResponse(HttpStatus.BAD_REQUEST,
                                                      "locality_lb_endpoints must not be empty"));
         }
-        final MetaRepository metaRepository = xdsResourceManager.xdsProject().metaRepo();
         final ContextAwareBlockingTaskExecutor taskExecutor =
                 ServiceRequestContext.current().blockingTaskExecutor();
 
         final List<CompletableFuture<LocalityLbEndpoints>> futures = new ArrayList<>();
         for (KubernetesLocalityLbEndpoints localityLbEndpoints : localityLbEndpointsList) {
-            futures.add(resolvePreview(localityLbEndpoints, group, metaRepository, taskExecutor));
+            futures.add(resolvePreview(localityLbEndpoints, group, taskExecutor));
         }
 
         return CompletableFuture.allOf(futures.toArray(EMPTY_FUTURES))
@@ -344,8 +343,7 @@ public final class XdsKubernetesService {
 
             final ServiceEndpointWatcher watcher = kubernetesLocalityLbEndpoints.getWatcher();
             final CompletableFuture<KubernetesEndpointGroup> endpointGroupFuture =
-                    createKubernetesEndpointGroup(watcher, xdsResourceManager.xdsProject().metaRepo(),
-                                                  group, fileNameForLookup, false);
+                    createKubernetesEndpointGroup(watcher, group, fileNameForLookup, false, credentials);
             endpointGroupFuture.handle((kubernetesEndpointGroup, cause) -> {
                 if (cause != null) {
                     future.completeExceptionally(Exceptions.peel(cause));
@@ -407,12 +405,12 @@ public final class XdsKubernetesService {
         return XdsResourceManager.errorResponse(HttpStatus.INTERNAL_SERVER_ERROR, peeled);
     }
 
-    private static CompletableFuture<LocalityLbEndpoints> resolvePreview(
+    private CompletableFuture<LocalityLbEndpoints> resolvePreview(
             KubernetesLocalityLbEndpoints localityLbEndpoints, String group,
-            MetaRepository metaRepository, ContextAwareBlockingTaskExecutor taskExecutor) {
+            ContextAwareBlockingTaskExecutor taskExecutor) {
         final CompletableFuture<LocalityLbEndpoints> result = new CompletableFuture<>();
         final ServiceEndpointWatcher watcher = localityLbEndpoints.getWatcher();
-        createKubernetesEndpointGroup(watcher, metaRepository, group, "(preview)", false)
+        createKubernetesEndpointGroup(watcher, group, "(preview)", false, credentials)
                 .handle((endpointGroup, cause) -> {
                     if (cause != null) {
                         result.completeExceptionally(Exceptions.peel(cause));
@@ -514,104 +512,63 @@ public final class XdsKubernetesService {
     /**
      * Creates a {@link KubernetesEndpointGroup} from the specified {@link ServiceEndpointWatcher}.
      */
-    public static CompletableFuture<KubernetesEndpointGroup> createKubernetesEndpointGroup(
-            ServiceEndpointWatcher watcher, MetaRepository metaRepository, String group, String fileName,
-            boolean logIfFail) {
-        return createKubernetesEndpointGroup(
-                watcher, group, fileName, logIfFail,
-                name -> metaRepository.credential(name)
-                                      .thenApply(XdsCredentials::requireAccessToken)
-                                      .thenApply(credential -> {
-                                          // Keep the token fixed for validation and preview.
-                                          final String token = credential.accessToken();
-                                          return () -> token;
-                                      }));
-    }
-
     static CompletableFuture<KubernetesEndpointGroup> createKubernetesEndpointGroup(
             ServiceEndpointWatcher watcher, String group, String fileName, boolean logIfFail,
             XdsCredentials credentials) {
-        return createKubernetesEndpointGroup(
-                watcher, group, fileName, logIfFail,
-                name -> credentials.credential(name)
-                                   .thenApply(unused -> () -> credentials.accessToken(name)));
-    }
-
-    private static CompletableFuture<KubernetesEndpointGroup> createKubernetesEndpointGroup(
-            ServiceEndpointWatcher watcher, String group, String fileName, boolean logIfFail,
-            Function<String, CompletableFuture<OAuthTokenProvider>> tokenProviderResolver) {
         final Kubeconfig kubeconfig = watcher.getKubeconfig();
         final String serviceName = watcher.getServiceName();
 
-        final CompletableFuture<KubernetesEndpointGroup> future =
-                toConfig(kubeconfig, group, fileName, tokenProviderResolver)
-                        .thenApply(config -> {
-                            final KubernetesEndpointGroupBuilder kubernetesEndpointGroupBuilder =
-                                    KubernetesEndpointGroup.builder(config).serviceName(serviceName);
-                            if (!isNullOrEmpty(kubeconfig.getNamespace())) {
-                                kubernetesEndpointGroupBuilder.namespace(kubeconfig.getNamespace());
-                            }
-                            if (!isNullOrEmpty(watcher.getPortName())) {
-                                kubernetesEndpointGroupBuilder.portName(watcher.getPortName());
-                            }
-                            if (nodeIpExtractor != null) {
-                                kubernetesEndpointGroupBuilder.nodeIpExtractor(
-                                        node -> nodeIpExtractor.extract(watcher, node));
-                            }
-                            return kubernetesEndpointGroupBuilder.build();
-                        });
-        if (logIfFail) {
-            future.exceptionally(cause -> {
-                logger.warn("Failed to create KubernetesEndpointGroup. watcher: {}", watcher, cause);
-                return null;
-            });
+        try {
+            final Config config = toConfig(kubeconfig, group, fileName, credentials);
+            final KubernetesEndpointGroupBuilder kubernetesEndpointGroupBuilder =
+                    KubernetesEndpointGroup.builder(config).serviceName(serviceName);
+            if (!isNullOrEmpty(kubeconfig.getNamespace())) {
+                kubernetesEndpointGroupBuilder.namespace(kubeconfig.getNamespace());
+            }
+            if (!isNullOrEmpty(watcher.getPortName())) {
+                kubernetesEndpointGroupBuilder.portName(watcher.getPortName());
+            }
+            if (nodeIpExtractor != null) {
+                kubernetesEndpointGroupBuilder.nodeIpExtractor(node -> nodeIpExtractor.extract(watcher, node));
+            }
+            return CompletableFuture.completedFuture(kubernetesEndpointGroupBuilder.build());
+        } catch (Exception e) {
+            if (logIfFail) {
+                logger.warn("Failed to create KubernetesEndpointGroup. watcher: {}", watcher, e);
+            }
+            return CompletableFuture.failedFuture(e);
         }
-
-        return future;
     }
 
-    private static CompletableFuture<Config> toConfig(Kubeconfig kubeconfig, String group, String fileName,
-                                                      Function<String, CompletableFuture<OAuthTokenProvider>>
-                                                              tokenProviderResolver) {
+    private static Config toConfig(Kubeconfig kubeconfig, String group, String fileName,
+                                   XdsCredentials credentials) {
         final ConfigBuilder configBuilder = new ConfigBuilder()
                 .withMasterUrl(kubeconfig.getControlPlaneUrl())
                 .withTrustCerts(kubeconfig.getTrustCerts());
 
         final String credentialId = kubeconfig.getCredentialId();
         if (isNullOrEmpty(credentialId)) {
-            return CompletableFuture.completedFuture(configBuilder.build());
+            return configBuilder.build();
         }
-        final CompletableFuture<Config> future = new CompletableFuture<>();
-        // xDS only support repository credential so try using it first.
-        final String repositoryCredentialName = credentialName(INTERNAL_PROJECT_XDS, group, credentialId);
-        tokenProviderResolver.apply(repositoryCredentialName)
-                      .thenAccept(tokenProvider -> {
-                          future.complete(configBuilder.withOauthTokenProvider(tokenProvider).build());
-                      })
-                      .exceptionally(cause -> {
-                          final Throwable peeled = Exceptions.peel(cause);
-                          if (peeled instanceof EntryNotFoundException) {
-                              // Try to use the legacy project credential for backward compatibility.
-                              final String projectCredentialName =
-                                      credentialName(INTERNAL_PROJECT_XDS, credentialId);
-                              tokenProviderResolver.apply(projectCredentialName)
-                                            .handle((tokenProvider, cause1) -> {
-                                                if (cause1 != null) {
-                                                    future.completeExceptionally(cause1);
-                                                    return null;
-                                                }
-                                                logger.warn("Project credential is used in {}. " +
-                                                            "Please migrate to group {}. credential ID: {}",
-                                                            fileName, group, credentialId);
-                                                future.complete(configBuilder.withOauthTokenProvider(
-                                                        tokenProvider).build());
-                                                return null;
-                                            });
-                          } else {
-                              future.completeExceptionally(peeled);
-                          }
-                          return null;
-                      });
-        return future;
+        // xDS only supports repository credentials, so try using one first.
+        String name = credentialName(INTERNAL_PROJECT_XDS, group, credentialId);
+        try {
+            credentials.accessToken(name);
+        } catch (EntryNotFoundException e) {
+            // Try to use the legacy project credential for backward compatibility.
+            name = credentialName(INTERNAL_PROJECT_XDS, credentialId);
+            credentials.accessToken(name);
+            logger.warn("Project credential is used in {}. " +
+                        "Please migrate to group {}. credential ID: {}", fileName, group, credentialId);
+        }
+        final String resolvedName = name;
+        return configBuilder.withOauthTokenProvider(() -> {
+            try {
+                return credentials.accessToken(resolvedName).accessToken();
+            } catch (EntryNotFoundException | RepositoryMetadataException | IllegalArgumentException e) {
+                // A removed or invalid credential must not keep supplying its previous token.
+                return "";
+            }
+        }).build();
     }
 }
