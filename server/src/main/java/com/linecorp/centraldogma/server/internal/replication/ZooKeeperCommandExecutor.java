@@ -28,6 +28,7 @@ import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -82,6 +83,7 @@ import com.google.common.escape.Escapers;
 import com.google.common.util.concurrent.MoreExecutors;
 import com.google.common.util.concurrent.Uninterruptibles;
 
+import com.linecorp.armeria.common.metric.MoreMeters;
 import com.linecorp.armeria.common.util.SafeCloseable;
 import com.linecorp.centraldogma.common.LockAcquireTimeoutException;
 import com.linecorp.centraldogma.common.Revision;
@@ -103,6 +105,7 @@ import com.linecorp.centraldogma.server.internal.command.DefaultExecutionContext
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.binder.jvm.ExecutorServiceMetrics;
 import io.netty.util.concurrent.DefaultThreadFactory;
 
@@ -150,6 +153,7 @@ public final class ZooKeeperCommandExecutor
     private final Counter deleteLogsNoDeletionCounter;
     private final Counter deleteLogsDeletedCounter;
     private final Counter deleteLogsFailureCounter;
+    private final Timer replicationLagTimer;
 
     @Nullable
     private final String zone;
@@ -446,6 +450,8 @@ public final class ZooKeeperCommandExecutor
         deleteLogsFailureCounter = Counter.builder("replica.zk.logs.delete.result")
                                           .tag("result", "failure")
                                           .register(meterRegistry);
+        replicationLagTimer = MoreMeters.newTimer(meterRegistry, "replica.replication.lag",
+                                                  ImmutableList.of());
         this.zone = zone;
 
         // Register the metrics which are accessible even before started.
@@ -951,6 +957,7 @@ public final class ZooKeeperCommandExecutor
 
                 updateLastReplayedRevision(nextRevision);
                 lastReplayedRevision = nextRevision;
+                recordReplicationLag(l);
                 if (command instanceof UpdateServerStatusCommand) {
                     updateZkCommandStatusLater((UpdateServerStatusCommand) command);
                 }
@@ -982,6 +989,33 @@ public final class ZooKeeperCommandExecutor
                 throw new ReplicationException(sb.toString(), t);
             }
         }
+    }
+
+    /**
+     * Records the time taken for a log created by another replica to be replayed on this replica.
+     * Logs created by this replica and logs written by an older version, which do not have
+     * {@link ReplicationLog#createdAt()}, are ignored.
+     */
+    private void recordReplicationLag(ReplicationLog<?> log) {
+        if (log.replicaId() == replicaId()) {
+            return;
+        }
+        final Instant createdAt = log.createdAt();
+        if (createdAt == null) {
+            return;
+        }
+        replicationLagTimer.record(replicationLagMillis(createdAt, clock.millis()), TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * Returns the replication lag in milliseconds. The lag is computed with the wall clocks of two different
+     * replicas, so it can be negative if the clock of this replica is behind the clock of the replica that
+     * created the log. A negative lag is clamped to zero because a {@link Timer} cannot record a negative
+     * duration and the actual lag is likely close to zero in such a case.
+     */
+    @VisibleForTesting
+    static long replicationLagMillis(Instant createdAt, long nowMillis) {
+        return Math.max(0, nowMillis - createdAt.toEpochMilli());
     }
 
     private void updateZkCommandStatusLater(UpdateServerStatusCommand command) {
@@ -1282,10 +1316,11 @@ public final class ZooKeeperCommandExecutor
                     assert result instanceof CommitResult : result;
                     final CommitResult commitResult = (CommitResult) result;
                     final Command<Revision> pushAsIsCommand = normalizingPushCommand.asIs(commitResult);
-                    log = new ReplicationLog<>(replicaId(),
-                                               maybeWrap(command, pushAsIsCommand), commitResult.revision());
+                    log = new ReplicationLog<>(replicaId(), maybeWrap(command, pushAsIsCommand),
+                                               commitResult.revision(), Instant.ofEpochMilli(clock.millis()));
                 } else {
-                    log = new ReplicationLog<>(replicaId(), command, result);
+                    log = new ReplicationLog<>(replicaId(), command, result,
+                                               Instant.ofEpochMilli(clock.millis()));
                 }
 
                 // Store the command execution log to ZooKeeper.

@@ -20,6 +20,8 @@ import static com.linecorp.centraldogma.testing.internal.TestUtil.assertJsonConv
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.time.Instant;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -42,7 +44,8 @@ class ReplicationLogTest {
 
     @Test
     void testJsonConversion() {
-        assertJsonConversion(new ReplicationLog<>(1, Command.createProject(1234L, AUTHOR, "foo"), null),
+        assertJsonConversion(new ReplicationLog<>(1, Command.createProject(1234L, AUTHOR, "foo"), null,
+                                                     null),
                              '{' +
                              "  \"replicaId\": 1," +
                              "  \"command\": {" +
@@ -64,7 +67,7 @@ class ReplicationLogTest {
                 "4:1", "L-L-L-W-L", Markup.PLAINTEXT, changes);
         final PushAsIsCommand pushAsIs = (PushAsIsCommand) push;
 
-        assertJsonConversion(new ReplicationLog<>(2, pushAsIs, new Revision(43)),
+        assertJsonConversion(new ReplicationLog<>(2, pushAsIs, new Revision(43), null),
                              '{' +
                              "  \"replicaId\": 2," +
                              "  \"command\": {" +
@@ -90,6 +93,39 @@ class ReplicationLogTest {
                              '}');
     }
 
+    @Test
+    void jsonConversionWithCreatedAt() {
+        assertJsonConversion(new ReplicationLog<>(1, Command.createProject(1234L, AUTHOR, "foo"), null,
+                                                  Instant.ofEpochMilli(1234567L)),
+                             '{' +
+                             "  \"replicaId\": 1," +
+                             "  \"command\": {" +
+                             "    \"type\": \"CREATE_PROJECT\"," +
+                             "    \"projectName\": \"foo\"," +
+                             "    \"timestamp\": 1234," +
+                             "    \"author\": {" +
+                             "      \"name\": \"foo\"," +
+                             "      \"email\": \"bar@baz.com\"" +
+                             "    }" +
+                             "  }," +
+                             "  \"result\": null," +
+                             "  \"createdAt\": \"1970-01-01T00:20:34.567Z\"" +
+                             '}');
+    }
+
+    @Test
+    void deserializesLogWithoutCreatedAt() throws Exception {
+        // A log written by an older version does not have 'createdAt'.
+        final String json = "{\"replicaId\":1,\"command\":{\"type\":\"CREATE_PROJECT\"," +
+                            "\"projectName\":\"foo\",\"timestamp\":1234," +
+                            "\"author\":{\"name\":\"foo\",\"email\":\"bar@baz.com\"}},\"result\":null}";
+        final ReplicationLog<?> log = Jackson.readValue(json, ReplicationLog.class);
+        assertThat(log.createdAt()).isNull();
+        assertThat(log.command()).isEqualTo(Command.createProject(1234L, AUTHOR, "foo"));
+        // 'createdAt' is omitted when it is absent so that the format of the log does not change.
+        assertThat(Jackson.writeValueAsString(log)).doesNotContain("createdAt");
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     void ignoresUnknownPropertiesInReplicationLog(boolean publishUpstreamCommitTag) throws Exception {
@@ -98,7 +134,8 @@ class ReplicationLogTest {
                 publishUpstreamCommitTag ? "0123456789abcdef0123456789abcdef01234567" : null,
                 publishUpstreamCommitTag,
                 ImmutableList.of(Change.ofTextUpsert("/file.txt", "content")));
-        final ReplicationLog<Revision> log = new ReplicationLog<>(1, command, new Revision(2));
+        final ReplicationLog<Revision> log = new ReplicationLog<>(1, command, new Revision(2),
+                                                                  Instant.ofEpochMilli(5678L));
         final ObjectNode json = Jackson.valueToTree(log);
         json.put("futureLogField", true);
         final ObjectNode commandJson = (ObjectNode) json.get("command");

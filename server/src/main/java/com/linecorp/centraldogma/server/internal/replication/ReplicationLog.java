@@ -19,11 +19,14 @@ package com.linecorp.centraldogma.server.internal.replication;
 import static com.linecorp.centraldogma.internal.Util.unsafeCast;
 import static java.util.Objects.requireNonNull;
 
+import java.time.Instant;
 import java.util.Objects;
 
 import org.jspecify.annotations.Nullable;
 
 import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonFormat;
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -39,14 +42,21 @@ public final class ReplicationLog<T> {
     private final int replicaId;
     private final Command<T> command;
     private final T result;
+    /**
+     * The time when this log was created by the replica that executed the command, or {@code null} if
+     * this log was written by an older version which did not record the creation time.
+     */
+    @Nullable
+    private final Instant createdAt;
 
     @JsonCreator
     static <T> ReplicationLog<T> deserialize(
             @JsonProperty("replicaId") @Nullable Integer replicaId,
             @JsonProperty("command") Command<T> command,
-            @JsonProperty("result") JsonNode result) throws JsonProcessingException {
+            @JsonProperty("result") JsonNode result,
+            @JsonProperty("createdAt") @Nullable Instant createdAt) throws JsonProcessingException {
         return new ReplicationLog<>(requireNonNull(replicaId, "replicaId"),
-                                    command, deserializeResult(result, command));
+                                    command, deserializeResult(result, command), createdAt);
     }
 
     @Nullable
@@ -78,7 +88,7 @@ public final class ReplicationLog<T> {
         return Jackson.treeToValue(result, resultType);
     }
 
-    ReplicationLog(int replicaId, Command<T> command, @Nullable T result) {
+    ReplicationLog(int replicaId, Command<T> command, @Nullable T result, @Nullable Instant createdAt) {
         this.replicaId = replicaId;
         assert !(command instanceof NormalizingPushCommand)
                 : NormalizingPushCommand.class.getSimpleName() + " cannot be replicated.";
@@ -102,6 +112,7 @@ public final class ReplicationLog<T> {
         }
 
         this.result = result;
+        this.createdAt = createdAt;
     }
 
     private static void rejectIncompatibleResult(Object result, Class<?> resultType) {
@@ -124,6 +135,18 @@ public final class ReplicationLog<T> {
         return result;
     }
 
+    /**
+     * Returns the time when this log was created by the replica that executed the command.
+     * {@code null} if this log was written by an older version which did not record the creation time.
+     */
+    @Nullable
+    @JsonProperty
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @JsonFormat(shape = JsonFormat.Shape.STRING)
+    public Instant createdAt() {
+        return createdAt;
+    }
+
     @Override
     public int hashCode() {
         return replicaId() * 31 + command().hashCode();
@@ -144,7 +167,8 @@ public final class ReplicationLog<T> {
 
         return replicaId() == that.replicaId() &&
                Objects.equals(result(), that.result()) &&
-               command().equals(that.command());
+               command().equals(that.command()) &&
+               Objects.equals(createdAt(), that.createdAt());
     }
 
     @Override
@@ -157,6 +181,10 @@ public final class ReplicationLog<T> {
         buf.append(command());
         buf.append(", result: ");
         buf.append(result());
+        if (createdAt != null) {
+            buf.append(", createdAt: ");
+            buf.append(createdAt);
+        }
         buf.append(')');
 
         return buf.toString();

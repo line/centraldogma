@@ -37,6 +37,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -610,6 +611,7 @@ class ZooKeeperCommandExecutorTest {
                                             "replica.last.replayed.revision#value",
                                             "replica.read.only#value",
                                             "replica.replicating#value",
+                                            "replica.replication.lag#count",
                                             "replica.zk.alive.client.connections#value",
                                             "replica.zk.approximate.data.size#value",
                                             "replica.zk.data.dir.size#value",
@@ -631,6 +633,37 @@ class ZooKeeperCommandExecutorTest {
                                             "replica.zk.packets.sent#count",
                                             "replica.zk.watches#value");
         }
+    }
+
+    @Test
+    @Timeout(60)
+    void replicationLagMetric() throws Exception {
+        try (Cluster cluster = Cluster.builder()
+                                      .numReplicas(3)
+                                      .build(ZooKeeperCommandExecutorTest::newMockDelegate)) {
+            final Replica origin = cluster.get(0);
+            final Command<Void> command = Command.createProject(Author.SYSTEM, "lag");
+            origin.commandExecutor().execute(command).join();
+            awaitUntilReplicated(cluster, command);
+
+            final String lagCountKey = "replica.replication.lag#count";
+            for (int i = 1; i < cluster.size(); i++) {
+                final Replica replica = cluster.get(i);
+                await().untilAsserted(() -> assertThat(MoreMeters.measureAll(replica.meterRegistry()))
+                        .hasEntrySatisfying(lagCountKey, count -> assertThat(count).isGreaterThanOrEqualTo(1)));
+            }
+            // The replica which created the log does not replay it, so no lag is recorded.
+            assertThat(MoreMeters.measureAll(origin.meterRegistry())).containsEntry(lagCountKey, 0.0);
+        }
+    }
+
+    @Test
+    void replicationLagIsClampedToZero() {
+        final Instant createdAt = Instant.ofEpochMilli(10_000L);
+        assertThat(ZooKeeperCommandExecutor.replicationLagMillis(createdAt, 10_250L)).isEqualTo(250L);
+        assertThat(ZooKeeperCommandExecutor.replicationLagMillis(createdAt, 10_000L)).isZero();
+        // The clock of the replaying replica may be behind the clock of the replica that created the log.
+        assertThat(ZooKeeperCommandExecutor.replicationLagMillis(createdAt, 9_000L)).isZero();
     }
 
     @Test
