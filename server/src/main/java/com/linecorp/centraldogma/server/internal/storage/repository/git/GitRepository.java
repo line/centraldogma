@@ -1180,8 +1180,8 @@ class GitRepository implements Repository {
 
             try {
                 assert newRevision != null;
-                // repositoryWorker thread will call this method.
-                listener.onUpdate(blockingFind(headRevision, pathPattern, ImmutableMap.of()));
+                final Revision revision = headRevision;
+                listener.onUpdate(revision, blockingFind(revision, pathPattern, ImmutableMap.of()));
             } catch (Exception ex) {
                 logger.warn("Unexpected exception while invoking {}.onUpdate(). listener: {}",
                             RepositoryListener.class.getSimpleName(), listener, ex);

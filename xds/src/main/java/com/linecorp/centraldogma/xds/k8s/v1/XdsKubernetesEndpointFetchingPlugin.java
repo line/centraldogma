@@ -30,6 +30,8 @@ import com.linecorp.centraldogma.server.CentralDogmaConfig;
 import com.linecorp.centraldogma.server.plugin.Plugin;
 import com.linecorp.centraldogma.server.plugin.PluginContext;
 import com.linecorp.centraldogma.server.plugin.PluginTarget;
+import com.linecorp.centraldogma.server.storage.project.Project;
+import com.linecorp.centraldogma.xds.internal.XdsResourceManager;
 
 /**
  * A plugin that fetches Kubernetes endpoints from Central Dogma and provides them to the control plane.
@@ -42,6 +44,9 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
 
     @Nullable
     private XdsKubernetesEndpointFetchingService fetchingService;
+
+    @Nullable
+    private XdsResourceManager xdsResourceManager;
 
     @Override
     public PluginTarget target(CentralDogmaConfig config) {
@@ -56,9 +61,15 @@ public final class XdsKubernetesEndpointFetchingPlugin implements Plugin {
         }
         context.internalProjectInitializer().initialize(INTERNAL_PROJECT_XDS);
 
+        final Project xdsProject = context.projectManager().get(INTERNAL_PROJECT_XDS);
+        XdsResourceManager xdsResourceManager = this.xdsResourceManager;
+        if (xdsResourceManager == null) {
+            xdsResourceManager = new XdsResourceManager(xdsProject, context.commandExecutor());
+            this.xdsResourceManager = xdsResourceManager;
+        }
         fetchingService = new XdsKubernetesEndpointFetchingService(
-                context.projectManager().get(INTERNAL_PROJECT_XDS), context.commandExecutor(),
-                context.meterRegistry());
+                xdsProject, context.commandExecutor(), context.meterRegistry(),
+                xdsResourceManager.credentials());
         fetchingService.start();
         return UnmodifiableFuture.completedFuture(null);
     }

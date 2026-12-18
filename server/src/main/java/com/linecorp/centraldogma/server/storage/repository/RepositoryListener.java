@@ -23,6 +23,7 @@ import java.util.function.Consumer;
 
 import com.linecorp.centraldogma.common.Entry;
 import com.linecorp.centraldogma.common.Query;
+import com.linecorp.centraldogma.common.Revision;
 
 /**
  * A listener that gets notified whenever changes matching with {@link #pathPattern()}
@@ -43,7 +44,7 @@ public interface RepositoryListener {
             }
 
             @Override
-            public void onUpdate(Map<String, Entry<?>> entries) {
+            public void onUpdate(Revision revision, Map<String, Entry<?>> entries) {
                 listener.accept(entries);
             }
         };
@@ -62,7 +63,7 @@ public interface RepositoryListener {
             }
 
             @Override
-            public void onUpdate(Map<String, Entry<?>> entries) {
+            public void onUpdate(Revision revision, Map<String, Entry<?>> entries) {
                 @SuppressWarnings("unchecked")
                 Entry<T> entry = (Entry<T>) entries.get(query.path());
                 if (entry == null) {
@@ -82,6 +83,10 @@ public interface RepositoryListener {
 
     /**
      * Invoked when changes matching with {@link #pathPattern()} are pushed.
+     * Callbacks may overlap or arrive out of revision order.
+     *
+     * @param revision the absolute repository revision from which {@code entries} were read
+     * @param entries the full snapshot of matching entries at {@code revision}, possibly empty
      */
-    void onUpdate(Map<String, Entry<?>> entries);
+    void onUpdate(Revision revision, Map<String, Entry<?>> entries);
 }

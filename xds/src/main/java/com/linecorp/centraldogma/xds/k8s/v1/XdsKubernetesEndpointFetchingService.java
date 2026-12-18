@@ -72,6 +72,7 @@ final class XdsKubernetesEndpointFetchingService extends XdsResourceWatchingServ
     public static final CompletableFuture<?>[] EMPTY_FUTURES = new CompletableFuture[0];
 
     private final CommandExecutor commandExecutor;
+    private final XdsCredentials credentials;
 
     // Only accessed by the executorService.
     private final Map<String, Map<String, KubernetesEndpointsUpdater>> kubernetesEndpointsUpdaters =
@@ -81,9 +82,10 @@ final class XdsKubernetesEndpointFetchingService extends XdsResourceWatchingServ
     private volatile boolean stopped;
 
     XdsKubernetesEndpointFetchingService(Project xdsProject, CommandExecutor commandExecutor,
-                                         MeterRegistry meterRegistry) {
+                                         MeterRegistry meterRegistry, XdsCredentials credentials) {
         super(xdsProject, "xds.k8s.fetching.service.", meterRegistry);
         this.commandExecutor = commandExecutor;
+        this.credentials = credentials;
         executorService = ExecutorServiceMetrics.monitor(
                 meterRegistry, Executors.newSingleThreadScheduledExecutor(
                         new DefaultThreadFactory("k8s-plugin-executor", true)), "k8sPluginExecutor");
@@ -139,7 +141,7 @@ final class XdsKubernetesEndpointFetchingService extends XdsResourceWatchingServ
                 : aggregator.getLocalityLbEndpointsList()) {
             final ServiceEndpointWatcher watcher = kubernetesLocalityLbEndpoints.getWatcher();
             final CompletableFuture<KubernetesEndpointGroup> future =
-                    createKubernetesEndpointGroup(watcher, xdsProject().metaRepo(), groupName, path, true);
+                    createKubernetesEndpointGroup(watcher, groupName, path, true, credentials);
             futures.add(future);
         }
 
