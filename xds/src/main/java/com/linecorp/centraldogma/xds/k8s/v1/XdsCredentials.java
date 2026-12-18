@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -29,6 +30,7 @@ import com.google.common.collect.ImmutableMap;
 
 import com.linecorp.centraldogma.common.Entry;
 import com.linecorp.centraldogma.common.EntryNotFoundException;
+import com.linecorp.centraldogma.common.Revision;
 import com.linecorp.centraldogma.internal.Jackson;
 import com.linecorp.centraldogma.server.credential.Credential;
 import com.linecorp.centraldogma.server.internal.credential.AccessTokenCredential;
@@ -43,7 +45,7 @@ public final class XdsCredentials implements RepositoryListener {
 
     private static final Logger logger = LoggerFactory.getLogger(XdsCredentials.class);
     private final CountDownLatch initialized = new CountDownLatch(1);
-    private volatile Snapshot snapshot = new Snapshot(ImmutableMap.of(), ImmutableMap.of());
+    private volatile Snapshot snapshot = new Snapshot(null, ImmutableMap.of(), ImmutableMap.of());
 
     /**
      * Creates a new instance and waits for the initial credential snapshot from the specified repository.
@@ -66,7 +68,7 @@ public final class XdsCredentials implements RepositoryListener {
     }
 
     @Override
-    public void onUpdate(Map<String, Entry<?>> entries) {
+    public void onUpdate(Revision revision, Map<String, Entry<?>> entries) {
         final ImmutableMap.Builder<String, Credential> credentials = ImmutableMap.builder();
         final ImmutableMap.Builder<String, String> errors = ImmutableMap.builder();
         entries.forEach((path, entry) -> {
@@ -81,7 +83,14 @@ public final class XdsCredentials implements RepositoryListener {
                 errors.put(name, "failed to load the credential configuration. file: " + path);
             }
         });
-        snapshot = new Snapshot(credentials.build(), errors.build());
+        final Snapshot updated = new Snapshot(revision, credentials.build(), errors.build());
+        synchronized (this) {
+            final Revision currentRevision = snapshot.revision;
+            if (currentRevision != null && revision.compareTo(currentRevision) <= 0) {
+                return;
+            }
+            snapshot = updated;
+        }
         initialized.countDown();
     }
 
@@ -104,10 +113,13 @@ public final class XdsCredentials implements RepositoryListener {
 
     private static final class Snapshot {
 
+        @Nullable
+        private final Revision revision;
         private final Map<String, Credential> credentials;
         private final Map<String, String> errors;
 
-        Snapshot(Map<String, Credential> credentials, Map<String, String> errors) {
+        Snapshot(@Nullable Revision revision, Map<String, Credential> credentials, Map<String, String> errors) {
+            this.revision = revision;
             this.credentials = credentials;
             this.errors = errors;
         }

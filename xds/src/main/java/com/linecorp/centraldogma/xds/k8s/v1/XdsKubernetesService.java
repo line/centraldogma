@@ -60,6 +60,7 @@ import com.linecorp.centraldogma.common.Author;
 import com.linecorp.centraldogma.common.EntryNotFoundException;
 import com.linecorp.centraldogma.common.RepositoryRole;
 import com.linecorp.centraldogma.common.Revision;
+import com.linecorp.centraldogma.server.internal.credential.AccessTokenCredential;
 import com.linecorp.centraldogma.server.internal.storage.repository.RepositoryMetadataException;
 import com.linecorp.centraldogma.xds.internal.RequiresXdsGroupRole;
 import com.linecorp.centraldogma.xds.internal.XdsResourceManager;
@@ -540,8 +541,8 @@ public final class XdsKubernetesService {
         }
     }
 
-    private static Config toConfig(Kubeconfig kubeconfig, String group, String fileName,
-                                   XdsCredentials credentials) {
+    static Config toConfig(Kubeconfig kubeconfig, String group, String fileName,
+                           XdsCredentials credentials) {
         final ConfigBuilder configBuilder = new ConfigBuilder()
                 .withMasterUrl(kubeconfig.getControlPlaneUrl())
                 .withTrustCerts(kubeconfig.getTrustCerts());
@@ -550,25 +551,32 @@ public final class XdsKubernetesService {
         if (isNullOrEmpty(credentialId)) {
             return configBuilder.build();
         }
-        // xDS only supports repository credentials, so try using one first.
-        String name = credentialName(INTERNAL_PROJECT_XDS, group, credentialId);
-        try {
-            credentials.accessToken(name);
-        } catch (EntryNotFoundException e) {
-            // Try to use the legacy project credential for backward compatibility.
-            name = credentialName(INTERNAL_PROJECT_XDS, credentialId);
-            credentials.accessToken(name);
+        final String repositoryCredentialName = credentialName(INTERNAL_PROJECT_XDS, group, credentialId);
+        final String projectCredentialName = credentialName(INTERNAL_PROJECT_XDS, credentialId);
+        final AccessTokenCredential credential =
+                resolveAccessToken(credentials, repositoryCredentialName, projectCredentialName);
+        if (projectCredentialName.equals(credential.name())) {
             logger.warn("Project credential is used in {}. " +
                         "Please migrate to group {}. credential ID: {}", fileName, group, credentialId);
         }
-        final String resolvedName = name;
         return configBuilder.withOauthTokenProvider(() -> {
             try {
-                return credentials.accessToken(resolvedName).accessToken();
+                return resolveAccessToken(credentials, repositoryCredentialName, projectCredentialName)
+                        .accessToken();
             } catch (EntryNotFoundException | RepositoryMetadataException | IllegalArgumentException e) {
                 // A removed or invalid credential must not keep supplying its previous token.
                 return "";
             }
         }).build();
+    }
+
+    private static AccessTokenCredential resolveAccessToken(
+            XdsCredentials credentials, String repositoryCredentialName, String projectCredentialName) {
+        try {
+            return credentials.accessToken(repositoryCredentialName);
+        } catch (EntryNotFoundException e) {
+            // Try to use the legacy project credential for backward compatibility.
+            return credentials.accessToken(projectCredentialName);
+        }
     }
 }
