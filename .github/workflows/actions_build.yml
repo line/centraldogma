@@ -14,6 +14,9 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   LC_ALL: "en_US.UTF-8"
   BUILD_JDK_VERSION: "25"
@@ -54,6 +57,8 @@ jobs:
         echo "JOB_NAME=$JOB_NAME" >> $GITHUB_ENV
       shell: bash
     - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
 
     - id: setup-test-jdk
       if: ${{ matrix.java != env.BUILD_JDK_VERSION }}
@@ -235,6 +240,8 @@ jobs:
       GRADLE_OPTS: -Xmx1280m
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - id: setup-jdk
         name: Set up JDK ${{ env.BUILD_JDK_VERSION }}
@@ -259,6 +266,8 @@ jobs:
       GRADLE_OPTS: -Xmx1280m
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - id: setup-jdk
         name: Set up JDK ${{ env.BUILD_JDK_VERSION }}
@@ -284,6 +293,8 @@ jobs:
       GRADLE_OPTS: -Xmx1280m
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - id: setup-jdk
         name: Set up JDK ${{ env.BUILD_JDK_VERSION }}
@@ -308,6 +319,8 @@ jobs:
       GRADLE_OPTS: -Xmx1280m
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - id: setup-jdk
         name: Set up JDK ${{ env.BUILD_JDK_VERSION }}
@@ -342,6 +355,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install graphviz
         run: |

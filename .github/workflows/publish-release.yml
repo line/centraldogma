@@ -13,8 +13,12 @@ jobs:
     name: Publish final artifacts
     if: github.repository == 'line/centraldogma'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # Upload the binaries to the GitHub release
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - id: setup-jdk-25
         name: Set up JDK 25

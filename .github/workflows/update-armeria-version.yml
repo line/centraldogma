@@ -8,6 +8,9 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+
 jobs:
 
   wait-for-armeria-artifacts:
@@ -26,6 +29,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Wait for Armeria artifacts to be available
         uses: nev7n/wait_for_response@v1
@@ -40,6 +45,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Update Armeria version to ${{ inputs.armeria_version }}
         run: |

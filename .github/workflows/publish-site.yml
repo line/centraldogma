@@ -12,8 +12,12 @@ jobs:
   publish-site:
     if: github.repository == 'line/centraldogma'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # Push the site to the gh-pages branch
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - id: setup-jdk-25
         name: Set up JDK 25
