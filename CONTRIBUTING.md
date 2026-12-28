@@ -89,6 +89,14 @@ Make sure your change does not break the build.
 - It is likely that you'll encounter some Checkstyle or Javadoc errors.
   Please fix them because otherwise the build will be broken.
 
+#### Update the lockfile of GitHub Actions
+
+If you add or change a `uses:` line in `.github/workflows`, update
+[`actions.lock`](https://docs.github.com/en/actions/concepts/security/workflow-dependency-lockfiles)
+and commit it with your change. Otherwise the workflow may fail to run.
+
+- Run `gh extension install github/gh-actions-lock` once, then `gh actions-lock`.
+
 #### Add copyright header
 
 All source files must begin with the following copyright header:
