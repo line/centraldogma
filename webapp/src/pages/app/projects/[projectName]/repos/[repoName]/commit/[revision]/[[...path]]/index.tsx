@@ -240,11 +240,11 @@ const CommitViewPage = () => {
                 Browse files
               </Button>
             </Flex>
-            <Box padding={3} bg={commitTitleColorMode}>
+            <Box padding={3} bg={commitTitleColorMode} overflowWrap="anywhere">
               <Heading size="md" paddingBottom={2}>
                 {history.commitMessage.summary}
               </Heading>
-              <Text>{history.commitMessage.detail}</Text>
+              <Text whiteSpace="pre-wrap">{history.commitMessage.detail}</Text>
             </Box>
             <HStack padding={3} marginBottom={4} bg={commitMessageColorMode}>
               <Author name={history.author.name} />

@@ -22,6 +22,8 @@ import CommitViewPage from 'pages/app/projects/[projectName]/repos/[repoName]/co
 
 const upstreamA = 'a'.repeat(40);
 const upstreamB = 'b'.repeat(40);
+const multilineCommitDetail =
+  'Remote commit:\n- Subject: Add b.json\n- Author: Author B <b@example.com>\n\nUpdate the configuration.\n  Include default settings.';
 let mockRevision: string;
 let mockPath: string[] | undefined;
 let pendingCommitResponse: Promise<void> | undefined;
@@ -54,7 +56,7 @@ const commits: HistoryDto[] = [
   {
     revision: 3,
     author: { name: 'Author B', email: 'b@example.com' },
-    commitMessage: { summary: 'Add b.json', detail: '', markup: 'PLAINTEXT' },
+    commitMessage: { summary: 'Add b.json', detail: multilineCommitDetail, markup: 'PLAINTEXT' },
     pushedAt: '2026-01-02T00:00:00Z',
     upstreamCommitId: upstreamB,
   },
@@ -132,6 +134,15 @@ afterEach(() => {
 });
 
 describe('CommitView metadata', () => {
+  it('preserves commit message whitespace and lets long words wrap', async () => {
+    renderWithProviders(<CommitViewPage />);
+
+    const detail = await screen.findByText(/^Remote commit:/);
+    expect(detail.textContent).toBe(multilineCommitDetail);
+    expect(detail).toHaveStyle({ whiteSpace: 'pre-wrap' });
+    expect(detail.parentElement).toHaveStyle({ overflowWrap: 'anywhere' });
+  });
+
   it('renders a file addition when the previous history returns no content', async () => {
     mockPath = ['b.json'];
     renderWithProviders(<CommitViewPage />);
