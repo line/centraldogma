@@ -113,11 +113,6 @@ This product contains Moment.js, distributed by JS Foundation and other contribu
   * License: licenses/LICENSE.momentjs.mit.txt (MIT License)
   * Homepage: https://momentjs.com/
 
-This product contains ReadTheDocs.org Sphinx Theme, distributed by Dave Snider:
-
-  * License: license/LICENSE.rtdtheme.mit.txt (MIT License)
-  * Homepage: https://github.com/snide/sphinx_rtd_theme
-
 This product contains RequireJS, distributed by jQuery Foundation and other contributors:
 
   * License: license/LICENSE.requirejs.mit.txt (MIT License)

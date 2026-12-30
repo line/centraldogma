@@ -59,8 +59,6 @@ includeWithFlags ':webapp', 'java'
 includeWithFlags ':javadoc',                             'java', 'publish', 'no_aggregation'
 
 // Site generation project
-includeWithFlags ':site'
-// The Docusaurus site that will replace ':site'.
 includeWithFlags ':site-new'
 
 // Distribution

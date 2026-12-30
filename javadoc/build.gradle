@@ -32,7 +32,6 @@ tasks.javadoc.configure {
         dependsOn it.tasks.compileJava
     }
     classpath = configurations.javadocClasspath
-    destinationDir = project.file("${project(":site").buildDir}/site/apidocs")
 }
 tasks.build.dependsOn tasks.javadoc
 
@@ -104,6 +103,5 @@ task checkJavadoc(
     }
 }
 
-tasks.javadocJar.dependsOn(':site:sphinx')
 // TODO(ikhoon): Enable the check after fixing relocation issues.
 // tasks.test.dependsOn tasks.checkJavadoc

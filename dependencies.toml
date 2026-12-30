@@ -61,7 +61,6 @@ jsoup = "1.24.1" # JSoup is only used for Gradle script.
 jspecify = "1.0.1"
 jmh-core = "1.37"
 jmh-gradle-plugin = "0.7.4"
-jxr = "0.2.1"
 # Ensure that we use the same Kubernetes client version as what Armeria depends on.
 # See: https://github.com/line/armeria/blob/main/dependencies.toml
 # Kubernetes Client 8.x requires Java 17.
@@ -96,7 +95,6 @@ slf4j2 = "2.0.20"
 # Ensure that we use the same Snappy version as what Curator depends on.
 # See: https://github.com/apache/curator/blob/master/pom.xml
 snappy = "1.1.10.11"
-sphinx = "2.10.1"
 # Keep Spring Boot 2 compatibility; Spring Boot 3 and later require Java 17.
 spring-boot2 = "2.7.18"
 # Keep Spring Boot 3 compatibility in the Spring Boot 3 client modules.
@@ -330,7 +328,6 @@ javadocs = "https://junit.org/junit4/javadoc/4.13/"
 
 [libraries.junit5-jupiter-api]
 module = "org.junit.jupiter:junit-jupiter-api"
-# ":site:javadoc" fails when we use a newer version of Javadoc.
 javadocs = "https://junit.org/junit5/docs/5.5.2/api/"
 [libraries.junit5-jupiter-params]
 module = "org.junit.jupiter:junit-jupiter-params"
@@ -540,8 +537,6 @@ version.ref = "zstd"
 [plugins]
 download = { id = "de.undercouch.download", version.ref = "download" }
 jmh = { id = "me.champeau.jmh", version.ref = "jmh-gradle-plugin" }
-jxr = { id = "net.davidecavestro.gradle.jxr", version.ref = "jxr" }
 nexus-publish = { id = "io.github.gradle-nexus.publish-plugin", version.ref = "nexus-publish-plugin" }
 node-gradle = { id = "com.github.node-gradle.node", version.ref = "node-gradle-plugin" }
 osdetector = { id = "com.google.osdetector", version.ref = "osdetector" }
-sphinx = { id = "kr.motd.sphinx", version.ref = "sphinx" }
