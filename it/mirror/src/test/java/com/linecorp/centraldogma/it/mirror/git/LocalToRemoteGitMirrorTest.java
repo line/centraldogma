@@ -33,10 +33,14 @@ import java.util.Set;
 
 import org.eclipse.jgit.api.Git;
 import org.eclipse.jgit.api.errors.GitAPIException;
+import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectReader;
+import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
+import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
 import org.eclipse.jgit.treewalk.TreeWalk;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -68,6 +72,7 @@ import com.linecorp.centraldogma.server.internal.mirror.MirrorState;
 import com.linecorp.centraldogma.server.mirror.MirrorDirection;
 import com.linecorp.centraldogma.server.mirror.MirroringServicePluginConfig;
 import com.linecorp.centraldogma.server.storage.project.Project;
+import com.linecorp.centraldogma.testing.internal.TemporaryFolder;
 import com.linecorp.centraldogma.testing.internal.TestUtil;
 import com.linecorp.centraldogma.testing.junit.CentralDogmaExtension;
 
@@ -775,6 +780,113 @@ class LocalToRemoteGitMirrorTest {
         assertThat(mirrorState.configHash()).isNotEmpty();
         assertThat(new String(getFileContent(commitId3, "/foo.json")))
                 .isEqualTo("{\"a\":\"b\"}\n");
+    }
+
+    @Test
+    void localToRemote_createsMissingRemoteBranch() throws Exception {
+        final String newBranch = "new-branch";
+        assertThat(git.getRepository().exactRef(R_HEADS + newBranch)).isNull();
+
+        client.forRepo(projName, REPO_FOO)
+              .commit("Add a file", Change.ofJsonUpsert("/foo.json", "{\"a\":\"b\"}"))
+              .push().join();
+
+        pushMirrorSettings("", "/#" + newBranch, null);
+        mirroringService.mirror().join();
+
+        final Ref branchRef = git.getRepository().exactRef(R_HEADS + newBranch);
+        assertThat(branchRef).isNotNull();
+        final ObjectId commitId1 = branchRef.getObjectId();
+        try (RevWalk revWalk = new RevWalk(git.getRepository())) {
+            final RevCommit rootCommit = revWalk.parseCommit(commitId1);
+            assertThat(rootCommit.getParentCount()).isZero();
+        }
+        byte[] content = getFileContent(commitId1, '/' + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME);
+        MirrorState mirrorState = Jackson.readValue(content, MirrorState.class);
+        assertThat(mirrorState.sourceRevision()).isEqualTo("2");
+        assertThat(mirrorState.localRevision()).isEqualTo("2");
+        assertThat(mirrorState.remoteRevision()).isEqualTo(ObjectId.zeroId().name());
+        assertThat(new String(getFileContent(commitId1, "/foo.json"), StandardCharsets.UTF_8))
+                .isEqualTo("{\"a\":\"b\"}\n");
+
+        // Mirror again without local changes; no extra commit should be added.
+        mirroringService.mirror().join();
+        final ObjectId commitId2 = git.getRepository().exactRef(R_HEADS + newBranch).getObjectId();
+        assertThat(commitId2).isEqualTo(commitId1);
+
+        // Push a follow-up local commit and verify it builds on the created branch.
+        client.forRepo(projName, REPO_FOO)
+              .commit("Update foo.json", Change.ofJsonUpsert("/foo.json", "{\"a\":\"c\"}"))
+              .push().join();
+        mirroringService.mirror().join();
+
+        final ObjectId commitId3 = git.getRepository().exactRef(R_HEADS + newBranch).getObjectId();
+        assertThat(commitId3).isNotEqualTo(commitId2);
+        try (RevWalk revWalk = new RevWalk(git.getRepository())) {
+            final RevCommit nextCommit = revWalk.parseCommit(commitId3);
+            assertThat(nextCommit.getParentCount()).isOne();
+            assertThat(nextCommit.getParent(0).getId()).isEqualTo(commitId2);
+        }
+        content = getFileContent(commitId3, '/' + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME);
+        mirrorState = Jackson.readValue(content, MirrorState.class);
+        assertThat(mirrorState.sourceRevision()).isEqualTo("3");
+        assertThat(mirrorState.remoteRevision()).isEqualTo(commitId2.name());
+        assertThat(new String(getFileContent(commitId3, "/foo.json"), StandardCharsets.UTF_8))
+                .isEqualTo("{\"a\":\"c\"}\n");
+    }
+
+    @Test
+    void localToRemote_createsDefaultBranchOnEmptyRemote() throws Exception {
+        final TemporaryFolder emptyTempDir = new TemporaryFolder();
+        emptyTempDir.create();
+        try {
+            final File bareDir = emptyTempDir.getRoot().resolve("empty.git").toFile().getAbsoluteFile();
+            try (org.eclipse.jgit.lib.Repository emptyRepo =
+                         new FileRepositoryBuilder().setGitDir(bareDir).build();
+                 Git emptyGit = Git.wrap(emptyRepo)) {
+                emptyRepo.create(true);
+                final String repoPath = bareDir.getPath().replace(File.separatorChar, '/');
+                final String remoteUrl = (repoPath.startsWith("/") ? "" : "/") + repoPath;
+                final MirrorRequest request = new MirrorRequest(
+                        "foo", true, projName, "0 0 0 1 1 ? 2099", MirrorDirection.LOCAL_TO_REMOTE.name(),
+                        REPO_FOO, "/", "git+file", remoteUrl, "/", "", null, "", null);
+                final ResponseEntity<PushResultDto> response =
+                        dogma.blockingHttpClient().prepare()
+                             .post("/api/v1/projects/{proj}/repos/{repo}/mirrors")
+                             .pathParam("proj", projName)
+                             .pathParam("repo", REPO_FOO)
+                             .contentJson(request)
+                             .asJson(PushResultDto.class)
+                             .execute();
+                assertThat(response.status()).isEqualTo(HttpStatus.CREATED);
+
+                client.forRepo(projName, REPO_FOO)
+                      .commit("Add a file", Change.ofJsonUpsert("/foo.json", "{\"a\":\"b\"}"))
+                      .push().join();
+
+                mirroringService.mirror().join();
+
+                final Ref headRef = emptyGit.getRepository().exactRef(Constants.HEAD);
+                assertThat(headRef).isNotNull();
+                final Ref branchRef = emptyGit.getRepository().exactRef(headRef.getTarget().getName());
+                assertThat(branchRef).isNotNull();
+                final ObjectId commitId1 = branchRef.getObjectId();
+                final byte[] stateBytes = GitTestUtil.getFileContent(
+                        emptyGit, commitId1, '/' + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME);
+                final MirrorState mirrorState = Jackson.readValue(stateBytes, MirrorState.class);
+                assertThat(mirrorState.sourceRevision()).isEqualTo("2");
+                assertThat(mirrorState.remoteRevision()).isEqualTo(ObjectId.zeroId().name());
+                final byte[] fileBytes = GitTestUtil.getFileContent(emptyGit, commitId1, "/foo.json");
+                assertThat(new String(fileBytes, StandardCharsets.UTF_8)).isEqualTo("{\"a\":\"b\"}\n");
+
+                mirroringService.mirror().join();
+                final ObjectId commitId2 =
+                        emptyGit.getRepository().exactRef(headRef.getTarget().getName()).getObjectId();
+                assertThat(commitId2).isEqualTo(commitId1);
+            }
+        } finally {
+            emptyTempDir.delete();
+        }
     }
 
     byte[] getFileContent(ObjectId commitId, String fileName) throws IOException {
