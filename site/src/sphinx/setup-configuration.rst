@@ -604,15 +604,14 @@ properties that can be configured:
 
 - ``maxNumFilesPerMirror`` (integer)
 
-  - the maximum allowed number of files in a mirror. If a Git repository contains more files than this,
-    Central Dogma will reject to mirror the Git repository. If ``null``, the default value of '8192 files'
-    is used.
+  - the maximum allowed number of files in a mirroring task. For a Git-to-CD mirror, only the files added or
+    modified since the last mirroring are counted. Central Dogma will reject the task if it exceeds this.
+    If ``null``, the default value of '8192 files' is used.
 
 - ``maxNumBytesPerMirror`` (integer)
 
-  - the maximum allowed number of bytes in a mirror. If the total size of the files in a Git repository exceeds
-    this, Central Dogma will reject to mirror the Git repository. If ``null``, the default value of
-    '33554432 bytes' (32 MiB) is used.
+  - the maximum allowed number of bytes in a mirroring task. The files are counted in the same way as
+    ``maxNumFilesPerMirror``. If ``null``, the default value of '33554432 bytes' (32 MiB) is used.
 
 - ``zonePinned`` (boolean)
 

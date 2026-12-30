@@ -19,8 +19,10 @@ package com.linecorp.centraldogma.server.internal.storage.repository.git;
 import static com.linecorp.centraldogma.internal.Util.validatePathPattern;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.eclipse.jgit.treewalk.TreeWalk;
@@ -37,7 +39,14 @@ final class PathPatternFilter extends TreeFilter {
 
     private static final ThreadLocal<LruMap<String, Pattern>> regexCache = LruMap.newThreadLocal(1024);
 
+    // Do not cache a long pattern, such as a list of many file paths, which is unlikely to be used again.
+    private static final int MAX_CACHED_PATTERN_LENGTH = 8192;
+
     static PathPatternFilter of(String pathPattern) {
+        if (pathPattern.length() > MAX_CACHED_PATTERN_LENGTH) {
+            return new PathPatternFilter(pathPattern);
+        }
+
         final LruMap<String, PathPatternFilter> map = filterCache.get();
         PathPatternFilter f = map.get(pathPattern);
         if (f == null) {
@@ -49,6 +58,9 @@ final class PathPatternFilter extends TreeFilter {
     }
 
     private final Pattern[] pathPatterns;
+    // The paths without a wildcard, which are looked up at once instead of being matched one by one.
+    // The leading '/' is stripped.
+    private final Set<String> exactPaths = new HashSet<>();
     private final String pathPattern;
 
     private PathPatternFilter(String pathPattern) {
@@ -69,7 +81,11 @@ final class PathPatternFilter extends TreeFilter {
             }
 
             final String normalized = normalize(p);
-            compiledPathPatterns.add(compile(normalized));
+            if (normalized.isEmpty() || normalized.indexOf('*') >= 0) {
+                compiledPathPatterns.add(compile(normalized));
+            } else {
+                exactPaths.add(normalized.substring(1));
+            }
             pathPatternBuf.append(normalized).append(',');
         }
 
@@ -77,7 +93,7 @@ final class PathPatternFilter extends TreeFilter {
             this.pathPatterns = null;
             this.pathPattern = "/**";
         } else {
-            if (compiledPathPatterns.isEmpty()) {
+            if (compiledPathPatterns.isEmpty() && exactPaths.isEmpty()) {
                 throw new IllegalArgumentException("pathPattern is empty.");
             }
 
@@ -217,13 +233,7 @@ final class PathPatternFilter extends TreeFilter {
             return true;
         }
 
-        for (Pattern p: pathPatterns) {
-            if (p.matcher(walker.getPathString()).matches()) {
-                return true;
-            }
-        }
-
-        return false;
+        return matches0(walker.getPathString());
     }
 
     public boolean matches(String path) {
@@ -234,6 +244,14 @@ final class PathPatternFilter extends TreeFilter {
         if (path.charAt(0) == '/') {
             // Strip the leading '/' since pathPatterns was compiled without it.
             path = path.substring(1);
+        }
+
+        return matches0(path);
+    }
+
+    private boolean matches0(String path) {
+        if (exactPaths.contains(path)) {
+            return true;
         }
 
         for (Pattern p: pathPatterns) {
