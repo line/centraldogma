@@ -607,7 +607,8 @@ abstract class AbstractGitMirror extends AbstractMirror {
             final Entry<?> oldStagingState = localRepo().getOrNull(localRev, stagingStatePath()).join();
             final Map<String, Entry<?>> staged =
                     localRepo().find(localRev, stagingDir + "/**", FIND_ALL_WITHOUT_CONTENT).join();
-            if (oldStagingState != null && stagingState.equals(oldStagingState.content()) &&
+            if (oldStagingState != null && oldStagingState.type() == EntryType.JSON &&
+                stagingState.equals(oldStagingState.content()) &&
                 removeStagedFiles(reader, localRev, staged, remaining)) {
                 logger.info("Resuming the staged mirroring of {}: {} of {} file(s) are staged already.",
                             commitId, delta.upserts.size() - remaining.size(), delta.upserts.size());

@@ -305,6 +305,29 @@ class CentralDogmaMirrorTest {
         }
     }
 
+    /**
+     * A file must not be mapped to the staging directory because it is hidden and thus never removed.
+     */
+    @EnumSource(MirrorDirection.class)
+    @ParameterizedTest
+    void filesAreNotMappedToStagingDirectory(MirrorDirection direction) throws Exception {
+        final boolean localToRemote = direction == MirrorDirection.LOCAL_TO_REMOTE;
+        pushMirrorSettings(localToRemote ? "/foo" : "/", localToRemote ? "/" : "/foo", direction);
+        final CentralDogma source = localToRemote ? localClient : remoteClient;
+        final CentralDogma target = localToRemote ? remoteClient : localClient;
+        source.forRepo(projName, REPO_FOO)
+              .commit("Add files", Change.ofTextUpsert("/foo/.mirror_staging/a.txt", "a"),
+                      Change.ofTextUpsert("/foo/b.txt", "b"))
+              .push().join();
+
+        mirroringService.mirror().join();
+
+        assertThat(target.getFiles(projName, REPO_FOO, Revision.HEAD, PathPattern.of("/b.txt")).join())
+                .containsKey("/b.txt");
+        assertThat(target.getFiles(projName, REPO_FOO, Revision.HEAD,
+                                   PathPattern.of("/.mirror_staging/**")).join()).isEmpty();
+    }
+
     @Test
     void localToRemote_tooManyFiles() throws Exception {
         pushMirrorSettings("/", "/");

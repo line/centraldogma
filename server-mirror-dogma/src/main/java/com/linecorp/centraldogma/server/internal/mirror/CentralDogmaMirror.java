@@ -222,7 +222,7 @@ public final class CentralDogmaMirror extends AbstractMirror {
                 final String remoteFilePath = remotePath() +
                                               localFilePath.substring(localPath().length());
 
-                if (!Util.isValidFilePath(remoteFilePath)) {
+                if (!Util.isValidFilePath(remoteFilePath) || MirrorStaging.contains(remoteFilePath)) {
                     continue;
                 }
 
@@ -366,7 +366,7 @@ public final class CentralDogmaMirror extends AbstractMirror {
                 final String localFilePath = localPath() +
                                              remoteFilePath.substring(remotePath().length());
 
-                if (!Util.isValidFilePath(localFilePath)) {
+                if (!Util.isValidFilePath(localFilePath) || MirrorStaging.contains(localFilePath)) {
                     continue;
                 }
 

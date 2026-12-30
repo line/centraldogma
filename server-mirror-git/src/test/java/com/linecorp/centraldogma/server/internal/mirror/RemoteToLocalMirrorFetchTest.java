@@ -660,6 +660,20 @@ class RemoteToLocalMirrorFetchTest {
         assertThat(localRepo.find(Revision.HEAD, "/.mirror_staging/**").join()).isEmpty();
     }
 
+    @ValueSource(strings = { "/state.json/child.txt", "/state.json", "" })
+    @ParameterizedTest
+    void unexpectedStagingStateIsDiscarded(String path) throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        mirror.enableStaging(100, 10 * MAX_NUM_BYTES);
+        final String stagingPath = "/.mirror_staging/mirror-id" + path;
+        pushToLocal(path.endsWith(".json") ? Change.ofJsonUpsert(stagingPath, "[]")
+                                           : Change.ofTextUpsert(stagingPath, "unexpected"));
+        addFilesToRemote("a", MAX_NUM_FILES + 1, 10);
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertLocalMatchesRemote("/target");
+        assertThat(localRepo.find(Revision.HEAD, "/.mirror_staging/**").join()).isEmpty();
+    }
+
     @Test
     void failureToRemoveStagedFilesDoesNotFailUpToDateMirror() throws Exception {
         final DefaultGitMirror mirror = newMirror("/target");
