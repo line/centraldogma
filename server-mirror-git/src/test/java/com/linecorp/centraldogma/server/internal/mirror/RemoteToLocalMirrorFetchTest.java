@@ -63,6 +63,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableMap;
+import com.spotify.futures.CompletableFutures;
 
 import com.linecorp.centraldogma.common.Author;
 import com.linecorp.centraldogma.common.Change;
@@ -623,7 +624,7 @@ class RemoteToLocalMirrorFetchTest {
 
     @CsvSource({ "33, 1, 32 files", "2, 600000, 1048576 bytes" })
     @ParameterizedTest
-    void changeLargerThanTheLimitFails(int numFiles, int size, String expected)
+    void changeLargerThanTheLimitFailsWithoutStaging(int numFiles, int size, String expected)
             throws Exception {
         final DefaultGitMirror mirror = newMirror("/target");
         addFilesToRemote("a", numFiles, size);
@@ -631,6 +632,53 @@ class RemoteToLocalMirrorFetchTest {
         assertThatThrownBy(() -> mirrorRemoteToLocal(mirror))
                 .hasStackTraceContaining("contains more than " + expected);
         assertThat(localRepo.normalizeNow(Revision.HEAD)).isEqualTo(head);
+    }
+
+    @Test
+    void stagedFilesOfRemoteAreNotMirrored() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        commitToRemote(".mirror_staging/foo/files/a.txt", "staged");
+        commitToRemote("a.txt", "a");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertThat(localRepo.find(Revision.HEAD, "/**").join().keySet())
+                .contains("/target/a.txt")
+                .noneMatch(path -> path.contains(".mirror_staging"));
+    }
+
+    @ValueSource(strings = { "my mirror", "a/b", "../a", "a,b", "a.", "a@b" })
+    @ParameterizedTest
+    void mirrorIdUnusableAsFileName(String mirrorId) throws Exception {
+        final DefaultGitMirror mirror = newMirror(mirrorId, "/target", false);
+        commitToRemote("first.txt", "1");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
+
+        mirror.enableStaging(100, 10 * MAX_NUM_BYTES);
+        addFilesToRemote("a", MAX_NUM_FILES + 1, 10);
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertLocalMatchesRemote("/target");
+        assertThat(localRepo.find(Revision.HEAD, "/.mirror_staging/**").join()).isEmpty();
+    }
+
+    @Test
+    void failureToRemoveStagedFilesDoesNotFailUpToDateMirror() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        commitToRemote("first.txt", "1");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        pushToLocal(Change.ofJsonUpsert("/.mirror_staging/mirror-id/state.json", "{}"));
+
+        final CommandExecutor executor = new CapturingCommandExecutor(
+                pmExtension.executor(), new ArrayList<>()) {
+            @Override
+            public <T> CompletableFuture<T> execute(ExecutionContext ctx, Command<T> command) {
+                return CompletableFutures.exceptionallyCompletedFuture(new ChangeConflictException("conflict"));
+            }
+        };
+        assertThat(mirrorRemoteToLocal(mirror, executor).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
+
+        // The next run removes the staged files.
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
+        assertThat(localRepo.find(Revision.HEAD, "/.mirror_staging/**").join()).isEmpty();
     }
 
     @Test
@@ -749,8 +797,13 @@ class RemoteToLocalMirrorFetchTest {
     }
 
     private DefaultGitMirror newMirror(String localPath, boolean preserveRemoteCommitHistory) {
+        return newMirror("mirror-id", localPath, preserveRemoteCommitHistory);
+    }
+
+    private DefaultGitMirror newMirror(String mirrorId, String localPath,
+                                       boolean preserveRemoteCommitHistory) {
         return (DefaultGitMirror) new GitMirrorProvider().newMirror(
-                new MirrorContext("mirror-id", true, EVERY_MINUTE, MirrorDirection.REMOTE_TO_LOCAL,
+                new MirrorContext(mirrorId, true, EVERY_MINUTE, MirrorDirection.REMOTE_TO_LOCAL,
                                   Credential.NONE, localRepo, localPath, URI.create(gitUri), null, null,
                                   preserveRemoteCommitHistory, false, ImmutableMap.of()));
     }

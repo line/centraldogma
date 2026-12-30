@@ -196,8 +196,9 @@ public final class CentralDogmaMirror extends AbstractMirror {
                     localPath());
 
             // Fetch remote files for comparison/removal detection.
-            final Map<String, Entry<?>> remoteEntries =
-                    repo.file(PathPattern.of(remotePath() + "**")).viewRaw(true).get(remoteHead).join();
+            final Map<String, Entry<?>> remoteEntries = new HashMap<>(
+                    repo.file(PathPattern.of(remotePath() + "**")).viewRaw(true).get(remoteHead).join());
+            remoteEntries.keySet().removeIf(MirrorStaging::contains);
 
             // Build changes.
             final List<Change<?>> changes = new ArrayList<>();
@@ -390,6 +391,7 @@ public final class CentralDogmaMirror extends AbstractMirror {
                                                                : FIND_ALL_WITHOUT_CONTENT;
             final Map<String, Entry<?>> oldEntries =
                     localRepo().find(localRev, localPath() + "**", findOptions).join();
+            oldEntries.keySet().removeIf(MirrorStaging::contains);
 
             if (decision == MirrorDecision.COMPARE_AND_RUN) {
                 if (!hasRemoteToLocalChanges(changes, oldEntries)) {

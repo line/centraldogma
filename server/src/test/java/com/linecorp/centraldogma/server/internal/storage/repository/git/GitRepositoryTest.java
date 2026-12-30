@@ -48,6 +48,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
@@ -1464,6 +1465,55 @@ class GitRepositoryTest {
     private static void testFindNone(GitRepository repo) {
         assertThat(repo.find(HEAD, "/non-existent").join()).isEmpty();
         assertThat(repo.find(HEAD, "non-existent").join()).isEmpty();
+    }
+
+    @Test
+    void stagedFilesOfMirrorAreHidden() {
+        testStagedFilesOfMirrorAreHidden(fileRepo);
+        testStagedFilesOfMirrorAreHidden(encryptedRepo);
+    }
+
+    private static void testStagedFilesOfMirrorAreHidden(GitRepository repo) {
+        final String staged = "/.mirror_staging/foo/files/a.txt";
+        // Not the staging directory although the names are similar.
+        final String[] others = { "/.mirror_staging2/a.txt", "/.mirror_stagin/a.txt",
+                                  "/x/.mirror_staging/a.txt" };
+        final Revision base = repo.commit(
+                HEAD, 0L, Author.UNKNOWN, SUMMARY,
+                Stream.of(others).map(path -> Change.ofTextUpsert(path, "a")).toArray(Change<?>[]::new))
+                                  .join().revision();
+        final Revision head = repo.commit(HEAD, 0L, Author.UNKNOWN, SUMMARY,
+                                          Change.ofTextUpsert(staged, "a")).join().revision();
+
+        for (String pattern : new String[] { "/**", "*.txt", "/*", "/**/files/*", "/**/.mirror_staging/**",
+                                             "/x/**,/**" }) {
+            assertThat(repo.find(head, pattern).join().keySet())
+                    .as(pattern).noneMatch(path -> path.equals("/.mirror_staging") ||
+                                                   path.startsWith("/.mirror_staging/"));
+            assertThat(repo.diff(base, head, pattern).join()).as(pattern).isEmpty();
+            assertThat(repo.findLatestRevision(base, pattern).join()).as(pattern).isNull();
+        }
+        assertThat(repo.find(head, "/**").join()).containsKeys(others);
+        assertThat(repo.find(head, "*.txt").join()).containsKeys(others);
+
+        // Visible only when the directory is specified.
+        for (String pattern : new String[] { staged, "/.mirror_staging/**", "/x/**,/.mirror_staging/foo/**",
+                                             "/**,/.mirror_staging/**" }) {
+            assertThat(repo.find(head, pattern).join()).as(pattern).containsKey(staged);
+            assertThat(repo.diff(base, head, pattern).join()).as(pattern).containsOnlyKeys(staged);
+            assertThat(repo.findLatestRevision(base, pattern).join()).as(pattern).isEqualTo(head);
+        }
+
+        // The patterns after '/**' are ignored unless they specify the staging directory.
+        for (String pattern : new String[] { "/**,/", "/**,/a***b" }) {
+            assertThat(repo.find(head, pattern).join()).as(pattern).containsKeys(others)
+                                                       .doesNotContainKey(staged);
+        }
+
+        // Every revision has a commit for '/**'.
+        assertThat(repo.history(head, head, "/**").join()).hasSize(1);
+        assertThat(repo.history(head, head, "*.txt").join()).isEmpty();
+        assertThat(repo.history(head, head, "/.mirror_staging/**").join()).hasSize(1);
     }
 
     @Test

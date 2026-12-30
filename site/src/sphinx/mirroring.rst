@@ -235,5 +235,5 @@ Mirror limit settings
 ^^^^^^^^^^^^^^^^^^^^^^
 Central Dogma limits the number of files and the total size of the files in a mirror for its reliability.
 As your configuration grows, you may want to bump the limit. See :ref:`setup-configuration` to learn about
-the options related with mirroring: ``numMirroringThreads``, ``maxNumFilesPerMirror`` and
-``maxNumBytesPerMirror``.
+the options related with mirroring: ``numMirroringThreads``, ``maxNumFilesPerMirror``,
+``maxNumBytesPerMirror`` and ``stagedMirroringEnabled``.

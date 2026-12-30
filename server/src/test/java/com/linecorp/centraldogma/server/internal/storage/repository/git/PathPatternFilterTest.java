@@ -48,6 +48,25 @@ class PathPatternFilterTest {
         assertThat(PathPatternFilter.of(pathPattern).matches(path)).isEqualTo(expected);
     }
 
+    @CsvSource(delimiter = '|', value = {
+            "/** | false | false",
+            "**/*.txt | false | false",
+            "a.txt | false | false",
+            "/.mirror_staging | true | false",
+            "/.mirror_staging/** | false | true",
+            "/.mirror_staging/m/a.txt | false | true",
+            "/**,/.mirror_staging/m/a.txt | false | true",
+            "/.mirror_staging/m/a.txt,/** | false | true",
+            "/.mirror_staging2/** | false | false"
+    })
+    @ParameterizedTest
+    void stagedFilesOfMirrors(String pathPattern, boolean matchesDirectory, boolean matchesFile) {
+        final PathPatternFilter filter = PathPatternFilter.of(pathPattern);
+        assertThat(filter.matches("/.mirror_staging")).isEqualTo(matchesDirectory);
+        assertThat(filter.matches("/.mirror_staging/m/a.txt")).isEqualTo(matchesFile);
+        assertThat(filter.matches(".mirror_staging/m/a.txt")).isEqualTo(matchesFile);
+    }
+
     @Test
     void manyExactPaths() {
         final String pathPattern = IntStream.range(0, 10000).mapToObj(i -> "/dir/" + i + ".txt")

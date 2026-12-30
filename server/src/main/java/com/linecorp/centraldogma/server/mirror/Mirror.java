@@ -153,4 +153,17 @@ public interface Mirror {
      * CentralDogma-type mirrors use this; the default implementation is a no-op.
      */
     default void setBaseClientPool(ConcurrentHashMap<String, Object> baseClientPool) {}
+
+    /**
+     * Allows this {@link Mirror} to split the changes that exceed the limits given to
+     * {@link #mirror(File, CommandExecutor, int, long, Instant)} into multiple commits via a staging directory.
+     * The changes that exceed the limits are rejected if this method is not called. Only Git mirrors support
+     * this; the default implementation is a no-op.
+     *
+     * <p>The limits are applied to each remote commit if {@link #preserveRemoteCommitHistory()} is enabled.
+     *
+     * @param maxNumFiles the maximum total number of files that can be added or modified
+     * @param maxNumBytes the maximum total bytes that can be added or modified
+     */
+    default void enableStaging(int maxNumFiles, long maxNumBytes) {}
 }

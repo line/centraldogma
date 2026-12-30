@@ -100,13 +100,17 @@ public final class DefaultMirroringServicePlugin implements Plugin {
                 logger.warn("No 'trustedHostKeys' configured in the mirroring service plugin config. " +
                             "SSH mirror connections will accept any host key without verification.");
             }
+            final MirroringServicePluginConfig stagingConfig =
+                    mirroringServicePluginConfig != null &&
+                    mirroringServicePluginConfig.stagedMirroringEnabled() ? mirroringServicePluginConfig : null;
             mirroringService = new MirrorSchedulingService(new File(cfg.dataDir(), "_mirrors"),
                                                            context.projectManager(),
                                                            context.meterRegistry(),
                                                            numThreads,
                                                            maxNumFilesPerMirror,
                                                            maxNumBytesPerMirror, zoneConfig,
-                                                           context.mirrorAccessController());
+                                                           context.mirrorAccessController(),
+                                                           stagingConfig);
             this.mirroringService = mirroringService;
         }
         mirroringService.start(context.commandExecutor());

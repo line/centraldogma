@@ -16,9 +16,11 @@
 package com.linecorp.centraldogma.server.internal.mirror;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
 
+import com.linecorp.centraldogma.internal.Jackson;
 import com.linecorp.centraldogma.server.CentralDogmaConfig;
 import com.linecorp.centraldogma.server.mirror.MirroringServicePluginConfig;
 
@@ -60,5 +62,32 @@ class MirrorSchedulingServicePluginTest {
                 .isEqualTo(MirroringServicePluginConfig.INSTANCE.maxNumFilesPerMirror());
         assertThat(mirroringServicePluginConfig.maxNumBytesPerMirror())
                 .isEqualTo(MirroringServicePluginConfig.INSTANCE.maxNumBytesPerMirror());
+        assertThat(mirroringServicePluginConfig.stagedMirroringEnabled()).isFalse();
+    }
+
+    @Test
+    void stagedMirroring() throws Exception {
+        final MirroringServicePluginConfig config = Jackson.readValue(
+                "{ \"stagedMirroringEnabled\": true, \"maxNumFilesPerStagedMirror\": 10000 }",
+                MirroringServicePluginConfig.class);
+        assertThat(config.stagedMirroringEnabled()).isTrue();
+        assertThat(config.maxNumFilesPerStagedMirror()).isEqualTo(10000);
+        assertThat(config.maxNumBytesPerStagedMirror()).isEqualTo(256 * 1048576);
+
+        // The default values are raised with the limits of a single commit.
+        final MirroringServicePluginConfig raised = new MirroringServicePluginConfig(
+                true, null, 100000, 512L * 1048576, false, null, true, null, null);
+        assertThat(raised.maxNumFilesPerStagedMirror()).isEqualTo(100000);
+        assertThat(raised.maxNumBytesPerStagedMirror()).isEqualTo(512L * 1048576);
+
+        assertThatThrownBy(() -> new MirroringServicePluginConfig(true, null, 100, null, false, null,
+                                                                  true, 99, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("maxNumFilesPerStagedMirror: 99");
+        // Validated even if the staged mirroring is disabled.
+        assertThatThrownBy(() -> new MirroringServicePluginConfig(true, null, null, null, false, null,
+                                                                  false, null, 0L))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("maxNumBytesPerStagedMirror: 0 (expected: > 0)");
     }
 }

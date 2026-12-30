@@ -154,6 +154,35 @@ class FallbackToFileRepositoryTest {
     }
 
     @Test
+    void migrationPreservesStagedFilesOfMirror() {
+        final Repository fileRepo = gitRepositoryManager.create(REPO_NAME, 0, Author.SYSTEM, false);
+        final String stagedFile = "/.mirror_staging/foo/files/value.txt";
+        fileRepo.commit(Revision.HEAD, 0, Author.SYSTEM, "Stage", "", Markup.PLAINTEXT,
+                        ImmutableList.of(Change.ofTextUpsert(stagedFile, "value")), true).join();
+
+        storeWdekAndMigrate(REPO_NAME);
+
+        // The files can be published after the migration.
+        final Repository encryptedRepo = gitRepositoryManager.get(REPO_NAME);
+        assertThat(encryptedRepo.find(Revision.HEAD, stagedFile).join()).containsOnlyKeys(stagedFile);
+        encryptedRepo.commit(Revision.HEAD, 0, Author.SYSTEM, "Publish", "", Markup.PLAINTEXT,
+                             ImmutableList.of(Change.ofRename(stagedFile, "/value.txt")), true).join();
+        assertThat(encryptedRepo.find(Revision.HEAD, "/**").join()).containsOnlyKeys("/value.txt");
+    }
+
+    @Test
+    void migrationPreservesFileNamedAsStagingDirectory() {
+        final Repository fileRepo = gitRepositoryManager.create(REPO_NAME, 0, Author.SYSTEM, false);
+        final String file = "/.mirror_staging";
+        fileRepo.commit(Revision.HEAD, 0, Author.SYSTEM, "Add", "", Markup.PLAINTEXT,
+                        ImmutableList.of(Change.ofTextUpsert(file, "value")), true).join();
+
+        storeWdekAndMigrate(REPO_NAME);
+        assertThat(gitRepositoryManager.get(REPO_NAME).find(Revision.HEAD, file).join())
+                .containsOnlyKeys(file);
+    }
+
+    @Test
     void fallbackEncryptionDataCleanedUp() {
         gitRepositoryManager.create(REPO_NAME, 0, Author.SYSTEM, false);
         storeWdekAndMigrate(REPO_NAME);
