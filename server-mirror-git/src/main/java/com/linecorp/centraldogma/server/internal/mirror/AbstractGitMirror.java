@@ -325,7 +325,25 @@ abstract class AbstractGitMirror extends AbstractMirror {
             final ObjectId nextCommitId =
                     commit(gitRepository, dirCache, headCommitId, summary);
             logger.info(summary);
-            updateRef(gitRepository, revWalk, headBranchRefName, nextCommitId);
+            if (headBranchRef == null) {
+                // Overwrite any stale cached ref left by a failed push or a deleted remote branch.
+                // The push below remains non-force.
+                final RefUpdate refUpdate = gitRepository.updateRef(headBranchRefName);
+                refUpdate.setNewObjectId(nextCommitId);
+                refUpdate.setForceUpdate(true);
+                final Result res = refUpdate.update(revWalk);
+                switch (res) {
+                    case NEW:
+                    case FAST_FORWARD:
+                    case FORCED:
+                    case NO_CHANGE:
+                        break;
+                    default:
+                        throw new StorageException("unexpected refUpdate state: " + res);
+                }
+            } else {
+                updateRef(gitRepository, revWalk, headBranchRefName, nextCommitId);
+            }
         }
 
         git.push()

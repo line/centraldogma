@@ -38,6 +38,7 @@ import org.eclipse.jgit.lib.FileMode;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.ObjectReader;
 import org.eclipse.jgit.lib.Ref;
+import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
@@ -883,6 +884,100 @@ class LocalToRemoteGitMirrorTest {
                 final ObjectId commitId2 =
                         emptyGit.getRepository().exactRef(headRef.getTarget().getName()).getObjectId();
                 assertThat(commitId2).isEqualTo(commitId1);
+            }
+        } finally {
+            emptyTempDir.delete();
+        }
+    }
+
+    @Test
+    void localToRemote_recreatesDeletedRemoteBranch() throws Exception {
+        final String newBranch = "new-branch";
+        client.forRepo(projName, REPO_FOO)
+              .commit("Add a file", Change.ofJsonUpsert("/foo.json", "{\"a\":\"b\"}"))
+              .push().join();
+
+        pushMirrorSettings("", "/#" + newBranch, null);
+        mirroringService.mirror().join();
+        assertThat(git.getRepository().exactRef(R_HEADS + newBranch)).isNotNull();
+
+        // Delete the remote branch while the mirror's local cache still holds the old ref.
+        final RefUpdate delete = git.getRepository().updateRef(R_HEADS + newBranch);
+        delete.setForceUpdate(true);
+        assertThat(delete.delete()).isEqualTo(RefUpdate.Result.FORCED);
+        assertThat(git.getRepository().exactRef(R_HEADS + newBranch)).isNull();
+
+        // Update the local repo so the recreated root commit differs from the stale cached ref (FORCED).
+        client.forRepo(projName, REPO_FOO)
+              .commit("Update foo.json", Change.ofJsonUpsert("/foo.json", "{\"a\":\"c\"}"))
+              .push().join();
+
+        mirroringService.mirror().join();
+
+        final Ref recreatedRef = git.getRepository().exactRef(R_HEADS + newBranch);
+        assertThat(recreatedRef).isNotNull();
+        final ObjectId recreatedCommitId = recreatedRef.getObjectId();
+        final byte[] stateBytes =
+                getFileContent(recreatedCommitId, '/' + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME);
+        final MirrorState mirrorState = Jackson.readValue(stateBytes, MirrorState.class);
+        assertThat(mirrorState.sourceRevision()).isEqualTo("3");
+        assertThat(mirrorState.remoteRevision()).isEqualTo(ObjectId.zeroId().name());
+        assertThat(new String(getFileContent(recreatedCommitId, "/foo.json"), StandardCharsets.UTF_8))
+                .isEqualTo("{\"a\":\"c\"}\n");
+    }
+
+    @Test
+    void localToRemote_recreatesDeletedDefaultBranch() throws Exception {
+        final TemporaryFolder emptyTempDir = new TemporaryFolder();
+        emptyTempDir.create();
+        try {
+            final File bareDir = emptyTempDir.getRoot().resolve("empty.git").toFile().getAbsoluteFile();
+            try (org.eclipse.jgit.lib.Repository emptyRepo =
+                         new FileRepositoryBuilder().setGitDir(bareDir).build();
+                 Git emptyGit = Git.wrap(emptyRepo)) {
+                emptyRepo.create(true);
+                final String repoPath = bareDir.getPath().replace(File.separatorChar, '/');
+                final String remoteUrl = (repoPath.startsWith("/") ? "" : "/") + repoPath;
+                final MirrorRequest request = new MirrorRequest(
+                        "foo", true, projName, "0 0 0 1 1 ? 2099", MirrorDirection.LOCAL_TO_REMOTE.name(),
+                        REPO_FOO, "/", "git+file", remoteUrl, "/", Constants.MASTER, null, "", null);
+                final ResponseEntity<PushResultDto> response =
+                        dogma.blockingHttpClient().prepare()
+                             .post("/api/v1/projects/{proj}/repos/{repo}/mirrors")
+                             .pathParam("proj", projName)
+                             .pathParam("repo", REPO_FOO)
+                             .contentJson(request)
+                             .asJson(PushResultDto.class)
+                             .execute();
+                assertThat(response.status()).isEqualTo(HttpStatus.CREATED);
+
+                client.forRepo(projName, REPO_FOO)
+                      .commit("Add a file", Change.ofJsonUpsert("/foo.json", "{\"a\":\"b\"}"))
+                      .push().join();
+
+                mirroringService.mirror().join();
+                assertThat(emptyGit.getRepository().exactRef(R_HEADS + Constants.MASTER)).isNotNull();
+
+                // Detach remote HEAD target so master can be deleted on the remote while the mirror's
+                // local bare cache still has HEAD pointing at refs/heads/master.
+                final RefUpdate headUpdate = emptyGit.getRepository().updateRef(Constants.HEAD);
+                headUpdate.link(R_HEADS + "other");
+                final RefUpdate delete = emptyGit.getRepository().updateRef(R_HEADS + Constants.MASTER);
+                delete.setForceUpdate(true);
+                assertThat(delete.delete()).isEqualTo(RefUpdate.Result.FORCED);
+                assertThat(emptyGit.getRepository().exactRef(R_HEADS + Constants.MASTER)).isNull();
+
+                mirroringService.mirror().join();
+
+                final Ref recreatedRef = emptyGit.getRepository().exactRef(R_HEADS + Constants.MASTER);
+                assertThat(recreatedRef).isNotNull();
+                final ObjectId recreatedCommitId = recreatedRef.getObjectId();
+                final byte[] stateBytes = GitTestUtil.getFileContent(
+                        emptyGit, recreatedCommitId, '/' + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME);
+                final MirrorState mirrorState = Jackson.readValue(stateBytes, MirrorState.class);
+                assertThat(mirrorState.remoteRevision()).isEqualTo(ObjectId.zeroId().name());
+                final byte[] fileBytes = GitTestUtil.getFileContent(emptyGit, recreatedCommitId, "/foo.json");
+                assertThat(new String(fileBytes, StandardCharsets.UTF_8)).isEqualTo("{\"a\":\"b\"}\n");
             }
         } finally {
             emptyTempDir.delete();
