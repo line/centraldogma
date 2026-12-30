@@ -1493,13 +1493,24 @@ abstract class AbstractGitMirror extends AbstractMirror {
                                .join();
             for (Map.Entry<String, ObjectId> entry : batch.entrySet()) {
                 final Entry<?> oldEntry = entries.get(entry.getKey());
-                final String newContent = new String(reader.open(entry.getValue()).getBytes(), UTF_8);
-                if (oldEntry == null || !sanitizeText(newContent).equals(oldEntry.rawContent())) {
+                if (oldEntry == null || !hasSameContent(oldEntry, entry.getValue())) {
                     consumer.accept(entry.getKey(), entry.getValue());
                 }
             }
             batch.clear();
             batchBytes = 0;
+        }
+
+        private boolean hasSameContent(Entry<?> oldEntry, ObjectId objectId) throws IOException {
+            final String oldContent = oldEntry.rawContent();
+            // Do not load a file that is too large to be same. A character takes up to 3 bytes in UTF-8, or
+            // 4 bytes for a surrogate pair, and a line may have an additional '\r' that is not stored.
+            if (oldContent == null ||
+                reader.getObjectSize(objectId, ObjectReader.OBJ_ANY) / 4 > oldContent.length()) {
+                return false;
+            }
+            final String newContent = new String(reader.open(objectId).getBytes(), UTF_8);
+            return sanitizeText(newContent).equals(oldContent);
         }
     }
 
