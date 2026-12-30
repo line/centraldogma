@@ -25,8 +25,12 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -494,6 +498,8 @@ public final class ZooKeeperCommandExecutor
             // Get the last replayed revision.
             try {
                 lastReplayedRevision = getLastReplayedRevision();
+            } catch (ReplicationException e) {
+                throw e;
             } catch (Exception e) {
                 throw new ReplicationException("failed to read " + revisionFile, e);
             }
@@ -895,8 +901,8 @@ public final class ZooKeeperCommandExecutor
     private long getLastReplayedRevision() throws Exception {
         try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(revisionFile)))) {
             final String l = br.readLine();
-            if (l == null) {
-                return -1;
+            if (l == null || l.trim().isEmpty()) {
+                throw new ReplicationException(revisionFile + " is empty");
             }
             return Long.parseLong(l.trim());
         } catch (FileNotFoundException ignored) {
@@ -905,14 +911,29 @@ public final class ZooKeeperCommandExecutor
     }
 
     private void updateLastReplayedRevision(long lastReplayedRevision) throws Exception {
+        final Path target = revisionFile.toPath();
+        Path tmpPath = null;
         boolean success = false;
-        try (FileOutputStream fos = new FileOutputStream(revisionFile)) {
-            fos.write(String.valueOf(lastReplayedRevision).getBytes(StandardCharsets.UTF_8));
+        try {
+            tmpPath = Files.createTempFile(target.getParent(), revisionFile.getName(), ".tmp");
+            try (FileOutputStream fos = new FileOutputStream(tmpPath.toFile())) {
+                fos.write(String.valueOf(lastReplayedRevision).getBytes(StandardCharsets.UTF_8));
+                fos.getChannel().force(true);
+            }
+            Files.move(tmpPath, target,
+                       StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             success = true;
         } finally {
             if (success) {
                 logger.info("Updated lastReplayedRevision to: {}", lastReplayedRevision);
             } else {
+                if (tmpPath != null) {
+                    try {
+                        Files.deleteIfExists(tmpPath);
+                    } catch (IOException e) {
+                        logger.warn("Failed to delete temporary revision file: {}", tmpPath, e);
+                    }
+                }
                 logger.error("Failed to update lastReplayedRevision to: {}", lastReplayedRevision);
             }
         }

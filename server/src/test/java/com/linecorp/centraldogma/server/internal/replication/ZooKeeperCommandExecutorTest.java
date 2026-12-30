@@ -797,6 +797,39 @@ class ZooKeeperCommandExecutorTest {
         }
     }
 
+    @Test
+    @Timeout(60)
+    void rejectsStartupWhenLastRevisionIsEmpty() throws Exception {
+        try (Cluster cluster = Cluster.builder().numReplicas(1)
+                                      .build(ZooKeeperCommandExecutorTest::newMockDelegate)) {
+            final Replica replica = cluster.get(0);
+            final Command<Void> command1 = Command.createProject(Author.SYSTEM, "p");
+            final Command<Void> command2 = Command.createRepository(Author.SYSTEM, "p", "r");
+            replica.commandExecutor().execute(command1).join();
+            replica.commandExecutor().execute(command2).join();
+            assertThat(replica.localRevision()).isEqualTo(1L);
+            await().untilAsserted(() -> verify(replica.delegate(), times(1)).apply(eq(command1)));
+            await().untilAsserted(() -> verify(replica.delegate(), times(1)).apply(eq(command2)));
+
+            replica.commandExecutor().stop().join();
+            try (Stream<Path> paths = Files.list(replica.dataDir().toPath())) {
+                assertThat(paths.map(path -> path.getFileName().toString()))
+                        .noneMatch(name -> name.startsWith("last_revision") && name.endsWith(".tmp"));
+            }
+
+            final Path revisionFile = new File(replica.dataDir(), "last_revision").toPath();
+            Files.writeString(revisionFile, "");
+
+            assertThatThrownBy(() -> replica.commandExecutor().start().join())
+                    .hasRootCauseInstanceOf(ReplicationException.class)
+                    .hasMessageContaining(revisionFile.toString())
+                    .hasMessageContaining("is empty");
+            assertThat(replica.commandExecutor().isStarted()).isFalse();
+            verify(replica.delegate(), times(1)).apply(eq(command1));
+            verify(replica.delegate(), times(1)).apply(eq(command2));
+        }
+    }
+
     /**
      * Commands originated concurrently by different replicas must all converge on every replica:
      * none may be skipped because a higher-numbered local revision raced ahead of a lower one.
