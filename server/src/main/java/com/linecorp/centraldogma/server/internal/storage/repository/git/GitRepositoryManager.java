@@ -62,6 +62,7 @@ import com.linecorp.centraldogma.common.RepositoryExistsException;
 import com.linecorp.centraldogma.common.RepositoryNotFoundException;
 import com.linecorp.centraldogma.common.Revision;
 import com.linecorp.centraldogma.server.internal.JGitUtil;
+import com.linecorp.centraldogma.server.internal.mirror.MirrorStaging;
 import com.linecorp.centraldogma.server.internal.storage.DirectoryBasedStorageManager;
 import com.linecorp.centraldogma.server.internal.storage.repository.RepositoryCache;
 import com.linecorp.centraldogma.server.internal.storage.repository.git.rocksdb.EncryptionGitStorage;
@@ -155,7 +156,9 @@ public final class GitRepositoryManager extends DirectoryBasedStorageManager<Rep
                 final CompletableFuture<List<Commit>> historyFuture =
                         oldRepository.history(revision, revision, "/**");
                 final CompletableFuture<Map<String, Change<?>>> changesFuture =
-                        oldRepository.diff(baseRevision, revision, "/**", DiffResultType.PATCH_TO_TEXT_UPSERT);
+                        // The files being staged by a mirror must be migrated as well.
+                        oldRepository.diff(baseRevision, revision, MirrorStaging.ALL_PATH_WITH_STAGING,
+                                           DiffResultType.PATCH_TO_TEXT_UPSERT);
                 CompletableFuture.allOf(historyFuture, changesFuture).join();
                 final List<Commit> commits = historyFuture.join();
                 assert commits.size() == 1;

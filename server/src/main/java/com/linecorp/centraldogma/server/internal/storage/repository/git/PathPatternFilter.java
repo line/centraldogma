@@ -17,18 +17,26 @@
 package com.linecorp.centraldogma.server.internal.storage.repository.git;
 
 import static com.linecorp.centraldogma.internal.Util.validatePathPattern;
+import static java.nio.charset.StandardCharsets.UTF_8;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.eclipse.jgit.treewalk.TreeWalk;
 import org.eclipse.jgit.treewalk.filter.TreeFilter;
+import org.jspecify.annotations.Nullable;
 
+import com.linecorp.centraldogma.server.internal.mirror.MirrorStaging;
 import com.linecorp.centraldogma.server.storage.repository.Repository;
 
 final class PathPatternFilter extends TreeFilter {
+
+    // Without the leading '/'.
+    private static final byte[] STAGING_DIRECTORY = MirrorStaging.DIRECTORY.substring(1).getBytes(UTF_8);
 
     private static final Pattern SPLIT = Pattern.compile("\\s*,\\s*");
 
@@ -37,7 +45,14 @@ final class PathPatternFilter extends TreeFilter {
 
     private static final ThreadLocal<LruMap<String, Pattern>> regexCache = LruMap.newThreadLocal(1024);
 
+    // Do not cache a long pattern, such as a list of many file paths, which is unlikely to be used again.
+    private static final int MAX_CACHED_PATTERN_LENGTH = 8192;
+
     static PathPatternFilter of(String pathPattern) {
+        if (pathPattern.length() > MAX_CACHED_PATTERN_LENGTH) {
+            return new PathPatternFilter(pathPattern);
+        }
+
         final LruMap<String, PathPatternFilter> map = filterCache.get();
         PathPatternFilter f = map.get(pathPattern);
         if (f == null) {
@@ -48,7 +63,16 @@ final class PathPatternFilter extends TreeFilter {
         return f;
     }
 
+    // null if all paths match except the staged files of mirrors.
+    @Nullable
     private final Pattern[] pathPatterns;
+    // The patterns that explicitly specify the staging directory of mirrors. Only these can match the files
+    // under the directory.
+    private final Pattern[] stagingPathPatterns;
+    private final boolean specifiesStaging;
+    // The paths without a wildcard, which are looked up at once instead of being matched one by one.
+    // The leading '/' is stripped.
+    private final Set<String> exactPaths = new HashSet<>();
     private final String pathPattern;
 
     private PathPatternFilter(String pathPattern) {
@@ -57,11 +81,13 @@ final class PathPatternFilter extends TreeFilter {
         final String[] pathPatterns = SPLIT.split(pathPattern);
         final StringBuilder pathPatternBuf = new StringBuilder(pathPattern.length());
         final List<Pattern> compiledPathPatterns = new ArrayList<>(pathPatterns.length);
+        final List<Pattern> compiledStagingPathPatterns = new ArrayList<>();
+        final StringBuilder stagingPathPatternBuf = new StringBuilder();
         boolean matchAll = false;
         for (String p: pathPatterns) {
             if (Repository.ALL_PATH.equals(p)) {
                 matchAll = true;
-                break;
+                continue;
             }
 
             if (p.isEmpty()) {
@@ -69,21 +95,34 @@ final class PathPatternFilter extends TreeFilter {
             }
 
             final String normalized = normalize(p);
-            compiledPathPatterns.add(compile(normalized));
+            final boolean staging = MirrorStaging.contains(normalized);
+            if (staging) {
+                stagingPathPatternBuf.append(',').append(normalized);
+            } else if (matchAll) {
+                // Matched by '/**' already.
+                continue;
+            }
+            if (normalized.isEmpty() || normalized.indexOf('*') >= 0) {
+                (staging ? compiledStagingPathPatterns : compiledPathPatterns).add(compile(normalized));
+            } else {
+                exactPaths.add(normalized.substring(1));
+            }
             pathPatternBuf.append(normalized).append(',');
         }
 
         if (matchAll) {
             this.pathPatterns = null;
-            this.pathPattern = "/**";
+            this.pathPattern = "/**" + stagingPathPatternBuf;
         } else {
-            if (compiledPathPatterns.isEmpty()) {
+            if (pathPatternBuf.length() == 0) {
                 throw new IllegalArgumentException("pathPattern is empty.");
             }
 
             this.pathPatterns = compiledPathPatterns.toArray(new Pattern[compiledPathPatterns.size()]);
             this.pathPattern = pathPatternBuf.substring(0, pathPatternBuf.length() - 1);
         }
+        stagingPathPatterns = compiledStagingPathPatterns.toArray(new Pattern[0]);
+        specifiesStaging = stagingPathPatternBuf.length() > 0;
     }
 
     private static String normalize(String p) {
@@ -206,37 +245,44 @@ final class PathPatternFilter extends TreeFilter {
     @Override
     public boolean include(TreeWalk walker) {
         if (walker.isSubtree()) {
-            return true;
+            return !hidesSubtree(walker);
         }
 
         return matches(walker);
     }
 
+    /**
+     * Returns whether the current subtree can be skipped because it only has the staged files of mirrors
+     * that the path pattern does not specify.
+     */
+    boolean hidesSubtree(TreeWalk walker) {
+        return !specifiesStaging && isStaged(walker);
+    }
+
+    private static boolean isStaged(TreeWalk walker) {
+        return walker.isPathPrefix(STAGING_DIRECTORY, STAGING_DIRECTORY.length) == 0;
+    }
+
     public boolean matches(TreeWalk walker) {
-        if (pathPatterns == null) {
-            return true;
-        }
-
-        for (Pattern p: pathPatterns) {
-            if (p.matcher(walker.getPathString()).matches()) {
-                return true;
-            }
-        }
-
-        return false;
+        final Pattern[] patterns = isStaged(walker) ? stagingPathPatterns : pathPatterns;
+        return patterns == null || matches(patterns, walker.getPathString());
     }
 
     public boolean matches(String path) {
-        if (pathPatterns == null) {
+        if (path.charAt(0) != '/') {
+            path = '/' + path;
+        }
+        final Pattern[] patterns = MirrorStaging.contains(path) ? stagingPathPatterns : pathPatterns;
+        // Strip the leading '/' since the patterns were compiled without it.
+        return patterns == null || matches(patterns, path.substring(1));
+    }
+
+    private boolean matches(Pattern[] patterns, String path) {
+        if (exactPaths.contains(path)) {
             return true;
         }
 
-        if (path.charAt(0) == '/') {
-            // Strip the leading '/' since pathPatterns was compiled without it.
-            path = path.substring(1);
-        }
-
-        for (Pattern p: pathPatterns) {
+        for (Pattern p: patterns) {
             if (p.matcher(path).matches()) {
                 return true;
             }
@@ -245,6 +291,10 @@ final class PathPatternFilter extends TreeFilter {
         return false;
     }
 
+    /**
+     * Returns whether the path pattern contains {@code "/**"}. Note that {@link #matches(String)} still
+     * returns {@code false} for the staged files of mirrors.
+     */
     public boolean matchesAll() {
         return pathPatterns == null;
     }

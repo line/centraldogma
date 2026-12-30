@@ -24,14 +24,18 @@ import static org.eclipse.jgit.lib.Constants.OBJECT_ID_ABBREV_STRING_LENGTH;
 import java.io.File;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
-import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 import org.eclipse.jgit.api.FetchCommand;
@@ -46,6 +50,7 @@ import org.eclipse.jgit.dircache.DirCacheEditor;
 import org.eclipse.jgit.dircache.DirCacheEditor.DeletePath;
 import org.eclipse.jgit.dircache.DirCacheEditor.PathEdit;
 import org.eclipse.jgit.dircache.DirCacheEntry;
+import org.eclipse.jgit.errors.MissingObjectException;
 import org.eclipse.jgit.errors.PackProtocolException;
 import org.eclipse.jgit.ignore.IgnoreNode.MatchResult;
 import org.eclipse.jgit.lib.CommitBuilder;
@@ -64,7 +69,9 @@ import org.eclipse.jgit.transport.FetchResult;
 import org.eclipse.jgit.transport.RefSpec;
 import org.eclipse.jgit.transport.TagOpt;
 import org.eclipse.jgit.transport.URIish;
+import org.eclipse.jgit.treewalk.NameConflictTreeWalk;
 import org.eclipse.jgit.treewalk.TreeWalk;
+import org.eclipse.jgit.treewalk.filter.TreeFilter;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -74,11 +81,16 @@ import com.fasterxml.jackson.core.JsonParseException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.TreeNode;
 import com.fasterxml.jackson.databind.JsonMappingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 
+import com.linecorp.armeria.common.util.Exceptions;
 import com.linecorp.centraldogma.common.Author;
+import com.linecorp.centraldogma.common.CentralDogmaException;
 import com.linecorp.centraldogma.common.Change;
+import com.linecorp.centraldogma.common.ChangeConflictException;
 import com.linecorp.centraldogma.common.Entry;
 import com.linecorp.centraldogma.common.EntryType;
 import com.linecorp.centraldogma.common.Markup;
@@ -96,7 +108,6 @@ import com.linecorp.centraldogma.server.mirror.MirrorStatus;
 import com.linecorp.centraldogma.server.mirror.RepositoryUri;
 import com.linecorp.centraldogma.server.mirror.git.GitMirrorException;
 import com.linecorp.centraldogma.server.storage.StorageException;
-import com.linecorp.centraldogma.server.storage.repository.FindOption;
 import com.linecorp.centraldogma.server.storage.repository.Repository;
 
 abstract class AbstractGitMirror extends AbstractMirror {
@@ -112,7 +123,19 @@ abstract class AbstractGitMirror extends AbstractMirror {
     // Bound the initial shallow fetch; later runs fetch every commit after the previous remote head.
     private static final int INITIAL_FETCH_DEPTH = 50;
 
+    // The maximum number of retries when a commit unrelated with the mirror is pushed during staging.
+    private static final int MAX_STAGING_RETRIES = 10;
+
+    // Bound the contents loaded at once when comparing all files with the local repository.
+    private static final int COMPARE_BATCH_FILES = 1024;
+    private static final long COMPARE_BATCH_BYTES = 4 * 1048576; // 4 MiB
+
     private static final String HEAD_REF_MASTER = Constants.R_HEADS + Constants.MASTER;
+
+    private final String stagingDir;
+    private boolean stagingEnabled;
+    private int maxNumStagedFiles;
+    private long maxNumStagedBytes;
 
     AbstractGitMirror(String id, boolean enabled, @Nullable Cron schedule, MirrorDirection direction,
                       Credential credential, Repository localRepo, String localPath,
@@ -120,6 +143,7 @@ abstract class AbstractGitMirror extends AbstractMirror {
                       boolean preserveRemoteCommitHistory, boolean publishRemoteCommitTags) {
         super(id, enabled, schedule, direction, credential, localRepo, localPath, remoteUri, gitignore, zone,
               preserveRemoteCommitHistory, publishRemoteCommitTags);
+        stagingDir = MirrorStaging.directoryOf(id);
     }
 
     GitWithAuth openGit(File workDir,
@@ -158,39 +182,35 @@ abstract class AbstractGitMirror extends AbstractMirror {
         }
     }
 
-    private MirrorDecision shouldRunRemoteToLocal(@Nullable MirrorState oldMirrorState,
-                                                  Revision previousLocalHead,
-                                                  ObjectId remoteCommitId) {
+    /**
+     * Returns whether the files under the local path are exactly what the previous mirroring produced from
+     * {@link MirrorState#remoteRevision()} with the current configuration. If {@code true}, applying the
+     * difference between the previous and the current remote commit is enough to synchronize the local
+     * repository.
+     */
+    private boolean isLocalIntact(@Nullable MirrorState oldMirrorState) {
         if (oldMirrorState == null) {
             // There's no previous mirror state.
-            return MirrorDecision.RUN;
+            return false;
         }
-        // Run the mirroring if configurations are changed.
         if (!hashString().equals(oldMirrorState.configHash())) {
-            return MirrorDecision.RUN;
+            // Configurations are changed.
+            return false;
         }
         if (oldMirrorState.remoteRevision() == null || oldMirrorState.localRevision() == null) {
-            // Run the mirror to update the legacy mirror state file.
-            return MirrorDecision.RUN;
+            // A legacy mirror state file.
+            return false;
         }
 
-        if (!remoteCommitId.name().equals(oldMirrorState.remoteRevision())) {
-            // The remote (source) repository has commits that are not present locally.
-            return MirrorDecision.RUN;
+        try {
+            // The mirror state keeps the local head right before the mirroring commit.
+            final Revision mirroredRev = new Revision(oldMirrorState.localRevision()).forward(1);
+            // This compares the trees only and does not read the contents.
+            return localRepo().findLatestRevision(mirroredRev, localPath() + "**").join() == null;
+        } catch (CompletionException | CentralDogmaException | IllegalArgumentException e) {
+            logger.debug("Failed to check the local changes since the last mirroring: {}", oldMirrorState, e);
+            return false;
         }
-
-        if (!previousLocalHead.text().equals(oldMirrorState.localRevision())) {
-            // Something changed in the mirrored local repository since the last mirroring.
-            final String localPath = localPath();
-            if ("/".equals(localPath)) {
-                return MirrorDecision.RUN;
-            }
-
-            // If the local path is not the root, check whether there are changes under the local path only.
-            return MirrorDecision.COMPARE_AND_RUN;
-        }
-
-        return MirrorDecision.SKIP;
     }
 
     private MirrorDecision shouldRunLocalToRemote(@Nullable MirrorState oldMirrorState, Revision localHead,
@@ -230,6 +250,13 @@ abstract class AbstractGitMirror extends AbstractMirror {
         }
 
         return MirrorDecision.SKIP;
+    }
+
+    @Override
+    public final void enableStaging(int maxNumFiles, long maxNumBytes) {
+        maxNumStagedFiles = maxNumFiles;
+        maxNumStagedBytes = maxNumBytes;
+        stagingEnabled = true;
     }
 
     MirrorResult mirrorLocalToRemote(
@@ -335,15 +362,16 @@ abstract class AbstractGitMirror extends AbstractMirror {
         final MirrorState oldMirrorState;
         final Revision localRev = localRepo().normalizeNow(Revision.HEAD);
         final String mirrorStatePath = localPath() + MIRROR_STATE_FILE_NAME;
-        final MirrorDecision mirrorDecision;
+        final boolean localIntact;
         try {
             headBranchRef = getHeadBranchRef(git);
             oldMirrorState = localCurrentMirrorState(mirrorStatePath, localRev);
 
+            localIntact = isLocalIntact(oldMirrorState);
             // Decide with the advertised commit ID so that an up-to-date repository does not fetch objects.
-            mirrorDecision = shouldRunRemoteToLocal(oldMirrorState, localRev.backward(1),
-                                                    headBranchRef.getObjectId());
-            if (mirrorDecision == MirrorDecision.SKIP) {
+            if (localIntact &&
+                headBranchRef.getObjectId().name().equals(oldMirrorState.remoteRevision())) {
+                removeStaleStaging(executor, localRev);
                 return newMirrorResultForUpToDate(headBranchRef, triggeredTime);
             }
 
@@ -364,7 +392,7 @@ abstract class AbstractGitMirror extends AbstractMirror {
         final UpstreamCommitPlan plan = readUpstreamCommits(git, oldMirrorState, headCommitId);
         final CommittedUpstreamCommits committed = plan.applyUpstreamCommits(
                 executor, mirrorStatePath, localRev,
-                mirrorDecision == MirrorDecision.COMPARE_AND_RUN, maxNumFiles, maxNumBytes);
+                localIntact ? previousRemoteCommitId(oldMirrorState) : null, maxNumFiles, maxNumBytes);
         final Revision revision = committed.lastRevision();
         if (revision == null) {
             return newMirrorResultForUpToDate(headBranchRef, triggeredTime);
@@ -378,6 +406,16 @@ abstract class AbstractGitMirror extends AbstractMirror {
                           "' to the repository '" + localRepo().name() + "', revision: " + revision.text();
         }
         return newMirrorResult(MirrorStatus.SUCCESS, description, triggeredTime);
+    }
+
+    @Nullable
+    private static ObjectId previousRemoteCommitId(MirrorState oldMirrorState) {
+        try {
+            return ObjectId.fromString(oldMirrorState.remoteRevision());
+        } catch (IllegalArgumentException e) {
+            logger.debug("Not a commit ID: {}", oldMirrorState.remoteRevision(), e);
+            return null;
+        }
     }
 
     private UpstreamCommitPlan readUpstreamCommits(
@@ -452,46 +490,241 @@ abstract class AbstractGitMirror extends AbstractMirror {
 
     @Nullable
     private Revision commitUpstreamCommit(
-            CommandExecutor executor, UpstreamCommit upstreamCommit,
-            Map<String, Change<?>> remoteChanges, String mirrorStatePath,
-            Revision localRev, boolean compareContents) throws IOException {
-        final Map<String, Change<?>> upserts = new HashMap<>(remoteChanges);
+            CommandExecutor executor, GitWithAuth git, UpstreamCommit upstreamCommit,
+            MirrorDelta delta, String mirrorStatePath, Revision localRev,
+            int maxNumFiles, long maxNumBytes) throws IOException {
+        if (delta.numBytes > maxNumBytes || delta.upserts.size() > maxNumFiles) {
+            // Without staging, the limits of a single commit are the limits of the whole changes.
+            try {
+                checkLimits(delta, stagingEnabled ? maxNumStagedFiles : maxNumFiles,
+                            stagingEnabled ? maxNumStagedBytes : maxNumBytes);
+            } catch (MirrorException e) {
+                // The files staged before the limits were exceeded or staging was disabled are useless.
+                removeStaleStaging(executor, localRev);
+                throw e;
+            }
+            return stageAndPublish(executor, git, upstreamCommit, delta, mirrorStatePath, localRev,
+                                   maxNumFiles, maxNumBytes);
+        }
+
+        // Removals must come first to handle a file replaced by a directory and vice versa.
+        final Map<String, Change<?>> changes = new LinkedHashMap<>();
+        delta.removals.forEach(path -> changes.put(path, Change.ofRemoval(path)));
+        try (ObjectReader reader = git.getRepository().newObjectReader()) {
+            for (Map.Entry<String, ObjectId> entry : delta.upserts.entrySet()) {
+                changes.put(entry.getKey(), newUpsert(entry.getKey(), reader, entry.getValue()));
+            }
+        }
+        changes.put(mirrorStatePath, newMirrorStateChange(upstreamCommit, mirrorStatePath, localRev));
+        validateChanges(changes);
+        if (localRepo().getOrNull(localRev, stagingStatePath()).join() != null) {
+            // Left by a staged mirroring that was abandoned.
+            changes.put(stagingDir, Change.ofRemoval(stagingDir));
+        }
+
+        logger.info(upstreamCommit.summary());
+        return pushUpstreamCommit(executor, upstreamCommit, localRev, changes.values());
+    }
+
+    private void checkLimits(MirrorDelta delta, int maxNumFiles, long maxNumBytes) {
+        if (delta.upserts.size() > maxNumFiles) {
+            throw newMirrorException(maxNumFiles, "files");
+        }
+        if (delta.numBytes > maxNumBytes) {
+            throw newMirrorException(maxNumBytes, "bytes");
+        }
+    }
+
+    private Change<?> newMirrorStateChange(UpstreamCommit upstreamCommit, String mirrorStatePath,
+                                           Revision localRev) {
         final String sourceRevision = upstreamCommit.id().name();
         final MirrorState newMirrorState = new MirrorState(sourceRevision, sourceRevision, localRev.text(),
                                                            MirrorDirection.REMOTE_TO_LOCAL, hashString());
-        upserts.put(mirrorStatePath, Change.ofJsonUpsert(mirrorStatePath,
-                                                         Jackson.valueToTree(newMirrorState)));
-        final Map<FindOption<?>, ?> findOptions =
-                compareContents ? FIND_ALL_WITH_CONTENT : FIND_ALL_WITHOUT_CONTENT;
-        final Map<String, Entry<?>> oldEntries =
-                localRepo().find(localRev, localPath() + "**", findOptions).join();
-        if (compareContents && !hasChanges(upserts, oldEntries)) {
-            return null;
-        }
+        return Change.ofJsonUpsert(mirrorStatePath, Jackson.valueToTree(newMirrorState));
+    }
 
-        oldEntries.keySet().removeAll(upserts.keySet());
-        final Map<String, Change<?>> changes = new LinkedHashMap<>();
-        oldEntries.forEach((path, entry) -> {
-            if (entry.type() != EntryType.DIRECTORY) {
-                changes.put(path, Change.ofRemoval(path));
-            }
-        });
-        changes.putAll(upserts);
-        validateChanges(changes);
-
-        logger.info(upstreamCommit.summary());
+    @Nullable
+    private Revision pushUpstreamCommit(CommandExecutor executor, UpstreamCommit upstreamCommit,
+                                        Revision baseRevision, Iterable<Change<?>> changes) {
         final String upstreamCommitId = upstreamCommitIdToPublish(upstreamCommit.id());
         try {
             return executor.execute(Command.push(
                     null, upstreamCommit.author(), localRepo().parent().name(), localRepo().name(),
-                    localRev, upstreamCommit.summary(), upstreamCommit.detail(), Markup.PLAINTEXT,
+                    baseRevision, upstreamCommit.summary(), upstreamCommit.detail(), Markup.PLAINTEXT,
                     upstreamCommitId, publishRemoteCommitTags() && upstreamCommitId != null,
-                    changes.values())).join();
+                    changes)).join();
         } catch (CompletionException e) {
-            if (e.getCause() instanceof RedundantChangeException) {
+            // The cause may be wrapped again when the command is replicated via ZooKeeper.
+            if (Exceptions.peel(e) instanceof RedundantChangeException) {
                 return null;
             }
             throw e;
+        }
+    }
+
+    private String stagingStatePath() {
+        return stagingDir + "/state.json";
+    }
+
+    private String toStagingPath(String localPath) {
+        return stagingDir + "/files" + localPath;
+    }
+
+    /**
+     * Pushes the contents to the staging directory with multiple commits first, each of which does not exceed
+     * the limits. Then a single commit moves them to the local path. Because a rename only carries the paths,
+     * the size of the last commit does not depend on the size of the contents, and the files under the local
+     * path are never exposed in a partially mirrored state.
+     */
+    private Revision stageAndPublish(
+            CommandExecutor executor, GitWithAuth git, UpstreamCommit upstreamCommit, MirrorDelta delta,
+            String mirrorStatePath, Revision localRev, int maxNumFiles, long maxNumBytes) throws IOException {
+        final Map<String, Change<?>> removals = new LinkedHashMap<>();
+        final List<String> errors = new ArrayList<>();
+        delta.removals.forEach(path -> {
+            final Change<?> removal = Change.ofRemoval(path);
+            validateChange(removal, errors);
+            removals.put(path, removal);
+        });
+
+        final String commitId = upstreamCommit.id().name();
+        final JsonNode stagingState = Jackson.valueToTree(ImmutableMap.of("remoteRevision", commitId,
+                                                                         "configHash", hashString()));
+        Revision baseRevision = localRev;
+        try (ObjectReader reader = git.getRepository().newObjectReader()) {
+            // Fail before staging anything if there is a file that can never be pushed.
+            for (Map.Entry<String, ObjectId> entry : delta.upserts.entrySet()) {
+                if (reader.getObjectSize(entry.getValue(), ObjectReader.OBJ_ANY) > maxNumBytes) {
+                    throw newMirrorException(maxNumBytes, "bytes in a single file: " + entry.getKey());
+                }
+                // Validate with the final path.
+                validateChange(newUpsert(entry.getKey(), reader, entry.getValue()), errors);
+            }
+            throwIfInvalid(errors);
+
+            final List<Change<?>> chunk = new ArrayList<>();
+            final Map<String, ObjectId> remaining = new LinkedHashMap<>(delta.upserts);
+            final Entry<?> oldStagingState = localRepo().getOrNull(localRev, stagingStatePath()).join();
+            final Map<String, Entry<?>> staged =
+                    localRepo().find(localRev, stagingDir + "/**", FIND_ALL_WITHOUT_CONTENT).join();
+            if (oldStagingState != null && oldStagingState.type() == EntryType.JSON &&
+                stagingState.equals(oldStagingState.content()) &&
+                removeStagedFiles(reader, localRev, staged, remaining)) {
+                logger.info("Resuming the staged mirroring of {}: {} of {} file(s) are staged already.",
+                            commitId, delta.upserts.size() - remaining.size(), delta.upserts.size());
+            } else {
+                if (!staged.isEmpty()) {
+                    // Staged for a different commit or configuration, or modified by someone else.
+                    chunk.add(Change.ofRemoval(stagingDir));
+                }
+                chunk.add(Change.ofJsonUpsert(stagingStatePath(), stagingState));
+            }
+
+            int numFiles = 0;
+            long numBytes = 0;
+            for (Map.Entry<String, ObjectId> entry : remaining.entrySet()) {
+                final long size = reader.getObjectSize(entry.getValue(), ObjectReader.OBJ_ANY);
+                if (numFiles > 0 && (numFiles >= maxNumFiles || numBytes > maxNumBytes - size)) {
+                    baseRevision = pushStaging(executor, commitId, baseRevision, chunk);
+                    chunk.clear();
+                    numFiles = 0;
+                    numBytes = 0;
+                }
+                chunk.add(newUpsert(toStagingPath(entry.getKey()), reader, entry.getValue()));
+                numFiles++;
+                numBytes += size;
+            }
+            if (!chunk.isEmpty()) {
+                baseRevision = pushStaging(executor, commitId, baseRevision, chunk);
+            }
+        }
+
+        logger.info(upstreamCommit.summary());
+        return retryOnUnrelatedCommit(baseRevision, rev -> {
+            final List<Change<?>> changes = new ArrayList<>(removals.values());
+            delta.replaced.forEach(path -> changes.add(Change.ofRemoval(path)));
+            delta.upserts.keySet().forEach(path -> changes.add(Change.ofRename(toStagingPath(path), path)));
+            changes.add(newMirrorStateChange(upstreamCommit, mirrorStatePath, rev));
+            // Remove the staging state and the staged files that are not necessary anymore.
+            changes.add(Change.ofRemoval(stagingDir));
+            return pushUpstreamCommit(executor, upstreamCommit, rev, changes);
+        });
+    }
+
+    /**
+     * Removes the files staged already from {@code remaining}. Returns {@code false} without touching it if
+     * there is a staged file that is not expected, because anyone who has a permission can modify them.
+     */
+    private boolean removeStagedFiles(ObjectReader reader, Revision localRev, Map<String, Entry<?>> staged,
+                                      Map<String, ObjectId> remaining) throws IOException {
+        final Set<String> unexpected = new HashSet<>();
+        staged.forEach((path, entry) -> {
+            if (entry.type() != EntryType.DIRECTORY && !path.equals(stagingStatePath())) {
+                unexpected.add(path);
+            }
+        });
+        final Set<String> stagedPaths = new HashSet<>();
+        final FileComparator comparator = new FileComparator(
+                reader, localRev, (path, objectId) -> unexpected.add(path));
+        for (Map.Entry<String, ObjectId> entry : remaining.entrySet()) {
+            final String stagingPath = toStagingPath(entry.getKey());
+            if (unexpected.remove(stagingPath)) {
+                stagedPaths.add(entry.getKey());
+                comparator.add(stagingPath, entry.getValue());
+            }
+        }
+        comparator.flush();
+        if (!unexpected.isEmpty()) {
+            return false;
+        }
+        remaining.keySet().removeAll(stagedPaths);
+        return true;
+    }
+
+    private Revision pushStaging(CommandExecutor executor, String commitId, Revision baseRevision,
+                                 List<Change<?>> changes) {
+        return retryOnUnrelatedCommit(baseRevision, rev -> executor.execute(Command.push(
+                MIRROR_AUTHOR, localRepo().parent().name(), localRepo().name(), rev,
+                "Stage " + changes.size() + " change(s) of " + commitId + " for the mirror '" + id() + '\'',
+                "", Markup.PLAINTEXT, changes)).join());
+    }
+
+    /**
+     * Retries the push if someone else pushed a commit that affects neither the local path nor the staging
+     * directory. Otherwise, fails so that the next run calculates the changes again.
+     */
+    private Revision retryOnUnrelatedCommit(Revision baseRevision, Function<Revision, Revision> push) {
+        for (int i = 0;; i++) {
+            try {
+                return push.apply(baseRevision);
+            } catch (CompletionException e) {
+                if (!(Exceptions.peel(e) instanceof ChangeConflictException) || i == MAX_STAGING_RETRIES) {
+                    throw e;
+                }
+                final Revision head = localRepo().normalizeNow(Revision.HEAD);
+                if (head.equals(baseRevision) ||
+                    localRepo().findLatestRevision(baseRevision, localPath() + "**," + stagingDir + "/**")
+                               .join() != null) {
+                    throw e;
+                }
+                baseRevision = head;
+            }
+        }
+    }
+
+    /**
+     * Removes the files staged by a mirroring that was abandoned. A failure does not affect the result of the
+     * current mirroring because the next one tries again.
+     */
+    private void removeStaleStaging(CommandExecutor executor, Revision localRev) {
+        try {
+            if (localRepo().getOrNull(localRev, stagingStatePath()).join() != null) {
+                pushStaging(executor, "an abandoned mirroring", localRev,
+                            ImmutableList.of(Change.ofRemoval(stagingDir)));
+            }
+        } catch (Exception e) {
+            logger.warn("Failed to remove the staged files of the mirror '{}' from {}/{}",
+                        id(), localRepo().parent().name(), localRepo().name(), e);
         }
     }
 
@@ -527,9 +760,87 @@ abstract class AbstractGitMirror extends AbstractMirror {
         }
     }
 
-    private Map<String, Change<?>> collectRemoteChanges(
-            GitWithAuth git, ObjectId commitId, int maxNumFiles, long maxNumBytes) throws IOException {
-        final Map<String, Change<?>> changes = new HashMap<>();
+    /**
+     * Collects the changes required to make the local repository at {@code localRev} same with the remote
+     * repository at {@code commitId}.
+     *
+     * @param previousCommitId the remote commit whose content is same with the local repository at
+     *                         {@code localRev}, or {@code null} if unknown
+     */
+    private MirrorDelta collectChanges(
+            GitWithAuth git, @Nullable ObjectId previousCommitId, ObjectId commitId, Revision localRev,
+            String mirrorStatePath) throws IOException {
+        if (previousCommitId != null) {
+            try {
+                return collectIncrementalChanges(git, previousCommitId, commitId, mirrorStatePath);
+            } catch (MissingObjectException e) {
+                // The fetch cache is shallow or has been removed.
+                logger.info("Falling back to a full mirroring of '{}' because the objects of the previous " +
+                            "commit {} are not available.", remoteUri(), previousCommitId.name());
+                logger.debug("Missing object:", e);
+            }
+        }
+        return collectAllChanges(git, commitId, localRev, mirrorStatePath);
+    }
+
+    /**
+     * Collects the difference between the two remote commits. The subtrees whose object IDs are same are
+     * not visited and the contents of the unchanged files are not read.
+     */
+    private MirrorDelta collectIncrementalChanges(
+            GitWithAuth git, ObjectId previousCommitId, ObjectId commitId,
+            String mirrorStatePath) throws IOException {
+        final MirrorDelta delta = new MirrorDelta();
+        try (ObjectReader reader = git.getRepository().newObjectReader();
+             // Use NameConflictTreeWalk to handle a file replaced by a directory and vice versa.
+             TreeWalk treeWalk = new NameConflictTreeWalk(reader);
+             RevWalk revWalk = new RevWalk(reader)) {
+            treeWalk.addTree(revWalk.parseTree(previousCommitId).getId());
+            treeWalk.addTree(revWalk.parseTree(commitId).getId());
+            treeWalk.setFilter(TreeFilter.ANY_DIFF);
+
+            while (treeWalk.next()) {
+                final String path = '/' + treeWalk.getPathString();
+                final String oldLocalPath = toLocalPath(path, treeWalk.getFileMode(0));
+                final String newLocalPath = toLocalPath(path, treeWalk.getFileMode(1));
+                if (newLocalPath != null) {
+                    if (!newLocalPath.equals(mirrorStatePath)) {
+                        final ObjectId objectId = treeWalk.getObjectId(1);
+                        // The IDs can be same if only the file mode is changed.
+                        if (oldLocalPath == null || !objectId.equals(treeWalk.getObjectId(0))) {
+                            delta.upsert(newLocalPath, reader, objectId, oldLocalPath != null);
+                        }
+                    }
+                } else if (oldLocalPath != null && !oldLocalPath.equals(mirrorStatePath)) {
+                    delta.removals.add(oldLocalPath);
+                }
+
+                if (shouldVisitTree(path, treeWalk.getFileMode(0)) ||
+                    shouldVisitTree(path, treeWalk.getFileMode(1))) {
+                    maybeEnterSubtree(treeWalk, remotePath(), path);
+                }
+            }
+        }
+        logger.debug("Collected incremental changes of '{}' between {} and {}: {} upsert(s), {} removal(s)",
+                     remoteUri(), previousCommitId.name(), commitId.name(), delta.upserts.size(),
+                     delta.removals.size());
+        return delta;
+    }
+
+    /**
+     * Collects the difference between the remote commit and the local repository by reading all files.
+     */
+    private MirrorDelta collectAllChanges(GitWithAuth git, ObjectId commitId, Revision localRev,
+                                          String mirrorStatePath) throws IOException {
+        final MirrorDelta delta = new MirrorDelta();
+        localRepo().find(localRev, localPath() + "**", FIND_ALL_WITHOUT_CONTENT).join()
+                   .forEach((path, entry) -> {
+                       if (entry.type() != EntryType.DIRECTORY && !path.equals(mirrorStatePath) &&
+                           !MirrorStaging.contains(path)) {
+                           delta.removals.add(path);
+                       }
+                   });
+
         try (ObjectReader reader = git.getRepository().newObjectReader();
              TreeWalk treeWalk = new TreeWalk(reader);
              RevWalk revWalk = new RevWalk(reader)) {
@@ -537,115 +848,83 @@ abstract class AbstractGitMirror extends AbstractMirror {
             // Prepare to traverse the tree.
             treeWalk.addTree(revWalk.parseTree(commitId).getId());
 
-            long numFiles = 0;
-            long numBytes = 0;
+            final FileComparator comparator = new FileComparator(
+                    reader, localRev, (path, objectId) -> delta.upsert(path, reader, objectId, true));
             while (treeWalk.next()) {
                 final FileMode fileMode = treeWalk.getFileMode();
                 final String path = '/' + treeWalk.getPathString();
-
-                if (ignoreNode() != null && path.startsWith(remotePath())) {
-                    if (ignoreNode().isIgnored('/' + path.substring(remotePath().length()),
-                                               fileMode == FileMode.TREE) == MatchResult.IGNORED) {
-                        continue;
-                    }
-                }
-
-                if (fileMode == FileMode.TREE) {
+                if (shouldVisitTree(path, fileMode)) {
                     maybeEnterSubtree(treeWalk, remotePath(), path);
                     continue;
                 }
-
-                if (fileMode != FileMode.REGULAR_FILE && fileMode != FileMode.EXECUTABLE_FILE) {
-                    // Skip non-file entries.
+                final String localPath = toLocalPath(path, fileMode);
+                if (localPath == null || localPath.equals(mirrorStatePath)) {
                     continue;
                 }
-
-                // Skip the entries that are not under the remote path.
-                if (!path.startsWith(remotePath())) {
-                    continue;
-                }
-                if (path.endsWith("/.gitmodules")) {
-                    // Submodules are not supported.
-                    continue;
-                }
-
-                final String localPath = localPath() + path.substring(remotePath().length());
-
-                // Skip the entry whose path does not conform to CD's path rule.
-                if (!Util.isValidFilePath(localPath)) {
-                    continue;
-                }
-
-                if (++numFiles > maxNumFiles) {
-                    throw newMirrorException(maxNumFiles, "files");
-                }
-
                 final ObjectId objectId = treeWalk.getObjectId(0);
-                final long contentLength = reader.getObjectSize(objectId, ObjectReader.OBJ_ANY);
-                if (numBytes > maxNumBytes - contentLength) {
-                    throw newMirrorException(maxNumBytes, "bytes");
-                }
-                numBytes += contentLength;
-
-                final String content = new String(reader.open(objectId).getBytes(), UTF_8);
-                switch (EntryType.guessFromPath(localPath)) {
-                    case JSON:
-                        changes.putIfAbsent(localPath, Change.ofJsonUpsert(localPath, content));
-                        break;
-                    case YAML:
-                        changes.putIfAbsent(localPath, Change.ofYamlUpsert(localPath, content));
-                        break;
-                    case TEXT:
-                        changes.putIfAbsent(localPath, Change.ofTextUpsert(localPath, content));
-                        break;
+                if (delta.removals.remove(localPath)) {
+                    comparator.add(localPath, objectId);
+                } else {
+                    delta.upsert(localPath, reader, objectId, false);
                 }
             }
+            comparator.flush();
         }
-        return changes;
+        logger.debug("Collected changes of '{}' at {} by comparing all files: {} upsert(s), {} removal(s)",
+                     remoteUri(), commitId.name(), delta.upserts.size(), delta.removals.size());
+        return delta;
     }
 
-    private static boolean hasChanges(Map<String, Change<?>> newChanges, Map<String, Entry<?>> oldEntries) {
-        // Simply check whether there's any addition, removal first.
-        for (Change<?> change : newChanges.values()) {
-            final String path = change.path();
-            if (path.endsWith(MIRROR_STATE_FILE_NAME)) {
-                continue;
-            }
-            final Entry<?> oldEntry = oldEntries.get(path);
-            if (oldEntry == null) {
-                // New entry added.
-                return true;
-            }
+    private static Change<?> newUpsert(String path, ObjectReader reader, ObjectId objectId)
+            throws IOException {
+        final String content = new String(reader.open(objectId).getBytes(), UTF_8);
+        final EntryType entryType = EntryType.guessFromPath(path);
+        switch (entryType) {
+            case JSON:
+                return Change.ofJsonUpsert(path, content);
+            case YAML:
+                return Change.ofYamlUpsert(path, content);
+            case TEXT:
+                return Change.ofTextUpsert(path, content);
+            default:
+                throw new Error("unexpected entry type: " + entryType + " (path: " + path + ')');
         }
-        for (Entry<?> entry : oldEntries.values()) {
-            if (entry.type() == EntryType.DIRECTORY) {
-                continue;
-            }
-            final String path = entry.path();
-            if (path.endsWith(MIRROR_STATE_FILE_NAME)) {
-                continue;
-            }
-            final Change<?> change = newChanges.get(path);
-            if (change == null) {
-                // Entry removed.
-                return true;
-            }
-        }
+    }
 
-        for (Change<?> change : newChanges.values()) {
-            final String path = change.path();
-            if (path.endsWith(MIRROR_STATE_FILE_NAME)) {
-                continue;
-            }
-            final String newContent = sanitizeText(change.rawContent());
-            final Entry<?> oldEntry = oldEntries.get(path);
-            final String oldContent = oldEntry.rawContent();
-            if (!newContent.equals(oldContent)) {
-                // Content changed.
-                return true;
-            }
+    private boolean isIgnored(String path, FileMode fileMode) {
+        return ignoreNode() != null && path.startsWith(remotePath()) &&
+               ignoreNode().isIgnored('/' + path.substring(remotePath().length()),
+                                      fileMode == FileMode.TREE) == MatchResult.IGNORED;
+    }
+
+    private boolean shouldVisitTree(String path, FileMode fileMode) {
+        return fileMode == FileMode.TREE && !isIgnored(path, fileMode);
+    }
+
+    /**
+     * Returns the local path of the specified remote entry, or {@code null} if it must not be mirrored.
+     */
+    @Nullable
+    private String toLocalPath(String path, FileMode fileMode) {
+        if (fileMode != FileMode.REGULAR_FILE && fileMode != FileMode.EXECUTABLE_FILE) {
+            // Skip non-file entries.
+            return null;
         }
-        return false;
+        // Skip the entries that are not under the remote path.
+        if (!path.startsWith(remotePath()) || isIgnored(path, fileMode)) {
+            return null;
+        }
+        if (MirrorStaging.contains(path)) {
+            // The remote may be a repository of Central Dogma, whose mirror is staging files.
+            return null;
+        }
+        if (path.endsWith("/.gitmodules")) {
+            // Submodules are not supported.
+            return null;
+        }
+        final String localPath = localPath() + path.substring(remotePath().length());
+        // Skip the entry whose path does not conform to CD's path rule.
+        return Util.isValidFilePath(localPath) && !MirrorStaging.contains(localPath) ? localPath : null;
     }
 
     private MirrorResult newMirrorResultForUpToDate(Ref headBranchRef, Instant triggeredTime) {
@@ -1132,16 +1411,19 @@ abstract class AbstractGitMirror extends AbstractMirror {
         }
 
         CommittedUpstreamCommits applyUpstreamCommits(
-                CommandExecutor executor, String mirrorStatePath, Revision localRev, boolean compareContents,
-                int maxNumFiles, long maxNumBytes) throws IOException {
+                CommandExecutor executor, String mirrorStatePath, Revision localRev,
+                @Nullable ObjectId previousCommitId, int maxNumFiles, long maxNumBytes) throws IOException {
             Revision revision = null;
             int committed = 0;
             for (UpstreamCommit upstreamCommit : commits) {
-                final Map<String, Change<?>> remoteChanges =
-                        collectRemoteChanges(git, upstreamCommit.id(), maxNumFiles, maxNumBytes);
+                final MirrorDelta delta =
+                        collectChanges(git, previousCommitId, upstreamCommit.id(), localRev,
+                                       mirrorStatePath);
                 final Revision committedRevision =
-                        commitUpstreamCommit(executor, upstreamCommit, remoteChanges, mirrorStatePath,
-                                             localRev, snapshot && compareContents);
+                        commitUpstreamCommit(executor, git, upstreamCommit, delta, mirrorStatePath, localRev,
+                                             maxNumFiles, maxNumBytes);
+                // The local repository has the content of this commit from now on.
+                previousCommitId = upstreamCommit.id();
                 if (committedRevision == null) {
                     continue;
                 }
@@ -1150,6 +1432,85 @@ abstract class AbstractGitMirror extends AbstractMirror {
                 committed++;
             }
             return new CommittedUpstreamCommits(revision, committed);
+        }
+    }
+
+    /**
+     * The paths of the changed files. The contents are not loaded until they are pushed.
+     */
+    private static final class MirrorDelta {
+        private final Set<String> removals = new LinkedHashSet<>();
+        private final Map<String, ObjectId> upserts = new LinkedHashMap<>();
+        // The subset of the upserts that exist in the local repository.
+        private final Set<String> replaced = new LinkedHashSet<>();
+        private long numBytes;
+
+        void upsert(String localPath, ObjectReader reader, ObjectId objectId, boolean exists)
+                throws IOException {
+            upserts.put(localPath, objectId);
+            if (exists) {
+                replaced.add(localPath);
+            }
+            numBytes += reader.getObjectSize(objectId, ObjectReader.OBJ_ANY);
+        }
+    }
+
+    @FunctionalInterface
+    private interface DifferentFileConsumer {
+        void accept(String path, ObjectId objectId) throws IOException;
+    }
+
+    /**
+     * Compares the files in the local repository with the Git objects while bounding the memory usage.
+     */
+    private final class FileComparator {
+        private final ObjectReader reader;
+        private final Revision localRev;
+        private final DifferentFileConsumer consumer;
+        private final Map<String, ObjectId> batch = new LinkedHashMap<>();
+        private long batchBytes;
+
+        FileComparator(ObjectReader reader, Revision localRev, DifferentFileConsumer consumer) {
+            this.reader = reader;
+            this.localRev = localRev;
+            this.consumer = consumer;
+        }
+
+        void add(String path, ObjectId objectId) throws IOException {
+            batch.put(path, objectId);
+            batchBytes += reader.getObjectSize(objectId, ObjectReader.OBJ_ANY);
+            if (batch.size() >= COMPARE_BATCH_FILES || batchBytes >= COMPARE_BATCH_BYTES) {
+                flush();
+            }
+        }
+
+        void flush() throws IOException {
+            if (batch.isEmpty()) {
+                return;
+            }
+            final Map<String, Entry<?>> entries =
+                    localRepo().find(localRev, String.join(",", batch.keySet()), FIND_ALL_WITH_CONTENT)
+                               .join();
+            for (Map.Entry<String, ObjectId> entry : batch.entrySet()) {
+                final Entry<?> oldEntry = entries.get(entry.getKey());
+                if (oldEntry == null || !hasSameContent(oldEntry, entry.getValue())) {
+                    consumer.accept(entry.getKey(), entry.getValue());
+                }
+            }
+            batch.clear();
+            batchBytes = 0;
+        }
+
+        private boolean hasSameContent(Entry<?> oldEntry, ObjectId objectId) throws IOException {
+            final String oldContent = oldEntry.rawContent();
+            // Do not load a file that is too large to be same. A character takes up to 3 bytes in UTF-8, or
+            // 4 bytes for a surrogate pair, and a line may have an additional '\r' that is not stored.
+            if (oldContent == null ||
+                reader.getObjectSize(objectId, ObjectReader.OBJ_ANY) / 4 > oldContent.length()) {
+                return false;
+            }
+            final String newContent = new String(reader.open(objectId).getBytes(), UTF_8);
+            return sanitizeText(newContent).equals(oldContent);
         }
     }
 

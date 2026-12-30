@@ -130,6 +130,10 @@ public final class MirrorRunner implements SafeCloseable {
                                     final MirrorListener listener = MirrorSchedulingService.mirrorListener();
                                     listener.onStart(mirrorTask);
                                     try {
+                                        if (mirrorConfig.stagedMirroringEnabled()) {
+                                            mirror.enableStaging(mirrorConfig.maxNumFilesPerStagedMirror(),
+                                                                 mirrorConfig.maxNumBytesPerStagedMirror());
+                                        }
                                         final MirrorResult mirrorResult =
                                                 mirror.mirror(workDir, commandExecutor,
                                                               mirrorConfig.maxNumFilesPerMirror(),

@@ -32,6 +32,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInfo;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+
+import com.google.common.collect.ImmutableList;
 
 import com.linecorp.armeria.client.BlockingWebClient;
 import com.linecorp.armeria.client.WebClient;
@@ -42,6 +46,7 @@ import com.linecorp.centraldogma.common.Change;
 import com.linecorp.centraldogma.common.Entry;
 import com.linecorp.centraldogma.common.MirrorException;
 import com.linecorp.centraldogma.common.PathPattern;
+import com.linecorp.centraldogma.common.Query;
 import com.linecorp.centraldogma.common.Revision;
 import com.linecorp.centraldogma.internal.api.v1.MirrorRequest;
 import com.linecorp.centraldogma.internal.api.v1.PushResultDto;
@@ -267,6 +272,60 @@ class CentralDogmaMirrorTest {
 
         localEntries = localClient.getFiles(projName, REPO_FOO, Revision.HEAD, PathPattern.all()).join();
         assertThat(localEntries).doesNotContainKey("/to_remove.txt");
+    }
+
+    /**
+     * The files staged by a Git mirror must be invisible to other mirrors.
+     */
+    @EnumSource(MirrorDirection.class)
+    @ParameterizedTest
+    void stagedFilesAreIgnored(MirrorDirection direction) throws Exception {
+        pushMirrorSettings("/", "/", direction);
+        final String stagedFile = "/.mirror_staging/foo/files/a.txt";
+        localClient.forRepo(projName, REPO_FOO)
+                   .commit("Stage", Change.ofTextUpsert(stagedFile, "local"),
+                           Change.ofTextUpsert("/local.txt", "local"))
+                   .push().join();
+        remoteClient.forRepo(projName, REPO_FOO)
+                    .commit("Stage", Change.ofTextUpsert(stagedFile, "remote"),
+                            Change.ofTextUpsert("/remote.txt", "remote"))
+                    .push().join();
+
+        mirroringService.mirror().join();
+
+        final String expected = direction == MirrorDirection.LOCAL_TO_REMOTE ? "/local.txt" : "/remote.txt";
+        for (CentralDogma client : ImmutableList.of(localClient, remoteClient)) {
+            final Map<String, Entry<?>> entries =
+                    client.getFiles(projName, REPO_FOO, Revision.HEAD, PathPattern.all()).join();
+            assertThat(entries).containsKey(expected).doesNotContainKey(stagedFile);
+            // Neither overwritten nor removed.
+            assertThat(client.getFile(projName, REPO_FOO, Revision.HEAD, Query.ofText(stagedFile)).join()
+                             .contentAsText())
+                    .isEqualTo(client == localClient ? "local\n" : "remote\n");
+        }
+    }
+
+    /**
+     * A file must not be mapped to the staging directory because it is hidden and thus never removed.
+     */
+    @EnumSource(MirrorDirection.class)
+    @ParameterizedTest
+    void filesAreNotMappedToStagingDirectory(MirrorDirection direction) throws Exception {
+        final boolean localToRemote = direction == MirrorDirection.LOCAL_TO_REMOTE;
+        pushMirrorSettings(localToRemote ? "/foo" : "/", localToRemote ? "/" : "/foo", direction);
+        final CentralDogma source = localToRemote ? localClient : remoteClient;
+        final CentralDogma target = localToRemote ? remoteClient : localClient;
+        source.forRepo(projName, REPO_FOO)
+              .commit("Add files", Change.ofTextUpsert("/foo/.mirror_staging/a.txt", "a"),
+                      Change.ofTextUpsert("/foo/b.txt", "b"))
+              .push().join();
+
+        mirroringService.mirror().join();
+
+        assertThat(target.getFiles(projName, REPO_FOO, Revision.HEAD, PathPattern.of("/b.txt")).join())
+                .containsKey("/b.txt");
+        assertThat(target.getFiles(projName, REPO_FOO, Revision.HEAD,
+                                   PathPattern.of("/.mirror_staging/**")).join()).isEmpty();
     }
 
     @Test

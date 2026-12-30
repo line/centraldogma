@@ -61,6 +61,7 @@ import com.linecorp.centraldogma.server.mirror.MirrorAccessController;
 import com.linecorp.centraldogma.server.mirror.MirrorListener;
 import com.linecorp.centraldogma.server.mirror.MirrorResult;
 import com.linecorp.centraldogma.server.mirror.MirrorTask;
+import com.linecorp.centraldogma.server.mirror.MirroringServicePluginConfig;
 import com.linecorp.centraldogma.server.storage.project.InternalProjectInitializer;
 import com.linecorp.centraldogma.server.storage.project.ProjectManager;
 
@@ -100,6 +101,8 @@ public final class MirrorSchedulingService implements MirroringService {
     private final int maxNumFilesPerMirror;
     private final long maxNumBytesPerMirror;
     @Nullable
+    private final MirroringServicePluginConfig stagingConfig;
+    @Nullable
     private final ZoneConfig zoneConfig;
     @Nullable
     private final String currentZone;
@@ -123,6 +126,20 @@ public final class MirrorSchedulingService implements MirroringService {
                                    int numThreads, int maxNumFilesPerMirror, long maxNumBytesPerMirror,
                                    @Nullable ZoneConfig zoneConfig,
                                    MirrorAccessController mirrorAccessController) {
+        this(workDir, projectManager, meterRegistry, numThreads, maxNumFilesPerMirror, maxNumBytesPerMirror,
+             zoneConfig, mirrorAccessController, null);
+    }
+
+    /**
+     * Creates a new instance.
+     *
+     * @param stagingConfig the configuration that has the limits of the staged mirroring, or {@code null} if
+     *                      the staged mirroring is disabled
+     */
+    MirrorSchedulingService(File workDir, ProjectManager projectManager, MeterRegistry meterRegistry,
+                            int numThreads, int maxNumFilesPerMirror, long maxNumBytesPerMirror,
+                            @Nullable ZoneConfig zoneConfig, MirrorAccessController mirrorAccessController,
+                            @Nullable MirroringServicePluginConfig stagingConfig) {
 
         this.workDir = requireNonNull(workDir, "workDir");
         this.projectManager = requireNonNull(projectManager, "projectManager");
@@ -143,6 +160,7 @@ public final class MirrorSchedulingService implements MirroringService {
             currentZone = null;
         }
         this.mirrorAccessController = mirrorAccessController;
+        this.stagingConfig = stagingConfig;
     }
 
     public boolean isStarted() {
@@ -372,6 +390,10 @@ public final class MirrorSchedulingService implements MirroringService {
 
         try {
             mirrorListener.onStart(mirrorTask);
+            if (stagingConfig != null) {
+                mirrorTask.mirror().enableStaging(stagingConfig.maxNumFilesPerStagedMirror(),
+                                                  stagingConfig.maxNumBytesPerStagedMirror());
+            }
             final MirrorResult result =
                     new InstrumentedMirroringJob(mirrorTask, meterRegistry)
                             .run(workDir, commandExecutor, maxNumFilesPerMirror, maxNumBytesPerMirror);

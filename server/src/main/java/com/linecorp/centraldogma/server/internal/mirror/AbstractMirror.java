@@ -301,42 +301,65 @@ public abstract class AbstractMirror implements Mirror {
         if (FILE_VALIDATORS.isEmpty()) {
             return;
         }
-        final String projectName = localRepo().parent().name();
-        final String repoName = localRepo().name();
         final List<String> errors = new ArrayList<>();
         for (Change<?> change : changes.values()) {
-            // Skip mirror state files — they are internal bookkeeping, not user content.
-            if (change.path().endsWith(MIRROR_STATE_FILE_NAME)) {
-                continue;
-            }
-            for (MirrorFileValidator validator : FILE_VALIDATORS) {
-                try {
-                    validator.validate(projectName, repoName, change);
-                } catch (MirrorException e) {
-                    errors.add(e.getMessage());
-                }
-            }
+            validateChange(change, errors);
         }
-        if (!errors.isEmpty()) {
-            throw new MirrorException(
-                    "Mirror validation failed for '" + projectName + '/' + repoName + "':\n" +
-                    String.join("\n", errors));
+        throwIfInvalid(errors);
+    }
+
+    /**
+     * Validates the given change and adds the messages of the failures to the specified {@code errors}.
+     * This is useful when the changes are too large to be kept in the memory together.
+     */
+    protected final void validateChange(Change<?> change, List<String> errors) {
+        // Skip mirror state files — they are internal bookkeeping, not user content.
+        if (change.path().endsWith(MIRROR_STATE_FILE_NAME)) {
+            return;
+        }
+        final String projectName = localRepo().parent().name();
+        final String repoName = localRepo().name();
+        for (MirrorFileValidator validator : FILE_VALIDATORS) {
+            try {
+                validator.validate(projectName, repoName, change);
+            } catch (MirrorException e) {
+                errors.add(e.getMessage());
+            }
         }
     }
 
     /**
-     * Filters the entries using gitignore patterns. Returns the entries as-is if no gitignore is configured.
+     * Throws a {@link MirrorException} if the specified {@code errors} is not empty.
+     */
+    protected final void throwIfInvalid(List<String> errors) {
+        if (errors.isEmpty()) {
+            return;
+        }
+        final String projectName = localRepo().parent().name();
+        final String repoName = localRepo().name();
+        throw new MirrorException(
+                "Mirror validation failed for '" + projectName + '/' + repoName + "':\n" +
+                String.join("\n", errors));
+    }
+
+    /**
+     * Filters the entries using gitignore patterns and removes the files staged by other mirrors.
      * The entries should be sorted by path so that directory entries come before their children.
      */
     protected final Map<String, Entry<?>> filterByGitignore(Map<String, Entry<?>> entries, String basePath) {
         if (ignoreNode == null) {
             // Return a mutable copy because callers may modify the returned map.
-            return new HashMap<>(entries);
+            final Map<String, Entry<?>> copy = new HashMap<>(entries);
+            copy.keySet().removeIf(MirrorStaging::contains);
+            return copy;
         }
         final Map<String, Entry<?>> result = new HashMap<>(entries.size());
         String lastIgnoredDirectory = null;
         for (Map.Entry<String, Entry<?>> entry : entries.entrySet()) {
             final String path = entry.getKey();
+            if (MirrorStaging.contains(path)) {
+                continue;
+            }
             final boolean isDirectory = entry.getValue().type() == EntryType.DIRECTORY;
             final String relativePath = path.substring(basePath.length());
             final MatchResult ignoreResult = ignoreNode.isIgnored(relativePath, isDirectory);

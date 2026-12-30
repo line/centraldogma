@@ -26,10 +26,14 @@ import static org.eclipse.jgit.lib.ConfigConstants.CONFIG_KEY_GPGSIGN;
 import java.io.File;
 import java.net.URI;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -39,8 +43,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.eclipse.jgit.api.Git;
+import org.eclipse.jgit.api.ResetCommand.ResetType;
 import org.eclipse.jgit.api.TransportCommand;
 import org.eclipse.jgit.lib.StoredConfig;
 import org.eclipse.jgit.storage.file.FileRepositoryBuilder;
@@ -54,11 +61,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableMap;
+import com.spotify.futures.CompletableFutures;
 
 import com.linecorp.centraldogma.common.Author;
 import com.linecorp.centraldogma.common.Change;
 import com.linecorp.centraldogma.common.ChangeConflictException;
+import com.linecorp.centraldogma.common.EntryType;
 import com.linecorp.centraldogma.common.Markup;
 import com.linecorp.centraldogma.common.Revision;
 import com.linecorp.centraldogma.server.command.AbstractPushCommand;
@@ -161,20 +171,20 @@ class RemoteToLocalMirrorFetchTest {
     }
 
     @Test
-    void comparingMirrorFetchesObjects() throws Exception {
+    void localChangeOutsideMirroredPathDoesNotFetchObjects() throws Exception {
         final DefaultGitMirror mirror = newMirror("/sub");
         commitToRemote("first.txt", "1");
         assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
 
-        // A local commit outside the mirrored path moves the local head while the remote head stays,
-        // which makes the mirror compare the contents instead of skipping.
+        // A local commit outside the mirrored path moves the local head while the remote head stays.
+        // The mirrored files are intact, so there is nothing to compare.
         pmExtension.executor().execute(
                 Command.push(Author.SYSTEM, projectName, REPO_FOO, Revision.HEAD, "Local change", "",
                              Markup.PLAINTEXT, Change.ofTextUpsert("/outside.txt", "x"))).join();
 
         transportCommands.clear();
         assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
-        assertThat(transportCommands).containsExactly("LsRemoteCommand", "FetchCommand");
+        assertThat(transportCommands).containsExactly("LsRemoteCommand");
     }
 
     @Test
@@ -548,13 +558,266 @@ class RemoteToLocalMirrorFetchTest {
         assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
     }
 
+    @ValueSource(booleans = { false, true })
+    @ParameterizedTest
+    void smallChangeIsMirroredEvenIfTheWholeTreeExceedsTheLimits(boolean preserveRemoteCommitHistory)
+            throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target", preserveRemoteCommitHistory);
+        // Grow the tree step by step so that every single run stays under the limits.
+        for (int i = 0; i < 4; i++) {
+            addFilesToRemote("batch" + i, 10, 40_000);
+            assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        }
+        // 40 files (> 32) and 1.6 MB (> 1 MiB) are mirrored now.
+
+        commitToRemote("batch0/0.txt", "changed");
+        final List<List<String>> pushedPaths = new ArrayList<>();
+        assertThat(mirrorRemoteToLocal(mirror, capturePushedPaths(pushedPaths)).mirrorStatus())
+                .isEqualTo(MirrorStatus.SUCCESS);
+        // Only the changed file and the mirror state are pushed, and therefore replicated.
+        assertThat(pushedPaths).hasSize(1);
+        assertThat(pushedPaths.get(0))
+                .containsExactlyInAnyOrder("/target/batch0/0.txt", "/target/mirror_state.json");
+        assertThat(localContent("/target/batch0/0.txt")).isEqualTo("changed");
+        assertLocalMatchesRemote("/target");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
+    }
+
+    @Test
+    void fullMirrorPushesOnlyTheDifference() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        for (int i = 0; i < 4; i++) {
+            addFilesToRemote("batch" + i, 10, 40_000);
+            assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        }
+
+        // Lose both the fetch cache and the mirror state, and modify the local content.
+        workDir = new File(tempDir.getRoot().toFile(), "empty-work-dir");
+        pushToLocal(Change.ofRemoval("/target/mirror_state.json"),
+                    Change.ofRemoval("/target/batch1/1.txt"),
+                    Change.ofTextUpsert("/target/batch2/2.txt", "modified locally"),
+                    Change.ofTextUpsert("/target/unknown.txt", "added locally"));
+
+        final List<List<String>> pushedPaths = new ArrayList<>();
+        assertThat(mirrorRemoteToLocal(mirror, capturePushedPaths(pushedPaths)).mirrorStatus())
+                .isEqualTo(MirrorStatus.SUCCESS);
+        assertThat(pushedPaths).hasSize(1);
+        assertThat(pushedPaths.get(0)).containsExactlyInAnyOrder(
+                "/target/batch1/1.txt", "/target/batch2/2.txt", "/target/unknown.txt",
+                "/target/mirror_state.json");
+        assertLocalMatchesRemote("/target");
+    }
+
+    @Test
+    void localModificationIsRestoredWithAnUnrelatedRemoteChange() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        commitToRemote("first.txt", "1");
+        commitToRemote("second.txt", "2");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+
+        // The tree diff between the remote commits does not contain first.txt.
+        pushToLocal(Change.ofTextUpsert("/target/first.txt", "modified locally"));
+        commitToRemote("second.txt", "2-1");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertLocalMatchesRemote("/target");
+    }
+
+    @CsvSource({ "33, 1, 32 files", "2, 600000, 1048576 bytes" })
+    @ParameterizedTest
+    void changeLargerThanTheLimitFailsWithoutStaging(int numFiles, int size, String expected)
+            throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        addFilesToRemote("a", numFiles, size);
+        final Revision head = localRepo.normalizeNow(Revision.HEAD);
+        assertThatThrownBy(() -> mirrorRemoteToLocal(mirror))
+                .hasStackTraceContaining("contains more than " + expected);
+        assertThat(localRepo.normalizeNow(Revision.HEAD)).isEqualTo(head);
+    }
+
+    @Test
+    void stagedFilesOfRemoteAreNotMirrored() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        commitToRemote(".mirror_staging/foo/files/a.txt", "staged");
+        commitToRemote("a.txt", "a");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertThat(localRepo.find(Revision.HEAD, "/**").join().keySet())
+                .contains("/target/a.txt")
+                .noneMatch(path -> path.contains(".mirror_staging"));
+    }
+
+    @ValueSource(strings = { "my mirror", "a/b", "../a", "a,b", "a.", "a@b" })
+    @ParameterizedTest
+    void mirrorIdUnusableAsFileName(String mirrorId) throws Exception {
+        final DefaultGitMirror mirror = newMirror(mirrorId, "/target", false);
+        commitToRemote("first.txt", "1");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
+
+        mirror.enableStaging(100, 10 * MAX_NUM_BYTES);
+        addFilesToRemote("a", MAX_NUM_FILES + 1, 10);
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertLocalMatchesRemote("/target");
+        assertThat(localRepo.find(Revision.HEAD, "/.mirror_staging/**").join()).isEmpty();
+    }
+
+    @ValueSource(strings = { "/state.json/child.txt", "/state.json", "" })
+    @ParameterizedTest
+    void unexpectedStagingStateIsDiscarded(String path) throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        mirror.enableStaging(100, 10 * MAX_NUM_BYTES);
+        final String stagingPath = "/.mirror_staging/mirror-id" + path;
+        pushToLocal(path.endsWith(".json") ? Change.ofJsonUpsert(stagingPath, "[]")
+                                           : Change.ofTextUpsert(stagingPath, "unexpected"));
+        addFilesToRemote("a", MAX_NUM_FILES + 1, 10);
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertLocalMatchesRemote("/target");
+        assertThat(localRepo.find(Revision.HEAD, "/.mirror_staging/**").join()).isEmpty();
+    }
+
+    @Test
+    void failureToRemoveStagedFilesDoesNotFailUpToDateMirror() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        commitToRemote("first.txt", "1");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        pushToLocal(Change.ofJsonUpsert("/.mirror_staging/mirror-id/state.json", "{}"));
+
+        final CommandExecutor executor = new CapturingCommandExecutor(
+                pmExtension.executor(), new ArrayList<>()) {
+            @Override
+            public <T> CompletableFuture<T> execute(ExecutionContext ctx, Command<T> command) {
+                return CompletableFutures.exceptionallyCompletedFuture(new ChangeConflictException("conflict"));
+            }
+        };
+        assertThat(mirrorRemoteToLocal(mirror, executor).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
+
+        // The next run removes the staged files.
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.UP_TO_DATE);
+        assertThat(localRepo.find(Revision.HEAD, "/.mirror_staging/**").join()).isEmpty();
+    }
+
+    @Test
+    void missingPreviousCommitFallsBackToFullMirror() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/");
+        commitToRemote("first.txt", "1");
+        commitToRemote("second.txt", "2");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+
+        // Push enough commits so that the previous one is outside the shallow fetch of the new cache.
+        removeFromRemote("first.txt");
+        for (int i = 0; i < 5; i++) {
+            commitToRemote("second.txt", "2-" + i);
+        }
+        workDir = new File(tempDir.getRoot().toFile(), "empty-work-dir");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertLocalMatchesRemote("/");
+    }
+
+    @Test
+    void forcePushedRemoteIsMirrored() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/");
+        commitToRemote("base.txt", "0");
+        commitToRemote("dropped.txt", "1");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+
+        remoteGit.reset().setMode(ResetType.HARD).setRef("HEAD^").call();
+        commitToRemote("added.txt", "2");
+        assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+        assertThat(localRepo.find(Revision.HEAD, "/dropped.txt").join()).isEmpty();
+        assertLocalMatchesRemote("/");
+    }
+
+    @Test
+    void randomChangesAlwaysMatchTheRemote() throws Exception {
+        final DefaultGitMirror mirror = newMirror("/target");
+        final Random random = new Random(42);
+        final String[] extensions = { "txt", "json", "yaml" };
+        for (int round = 0; round < 25; round++) {
+            for (int i = 0; i < 5; i++) {
+                final String path = "d" + random.nextInt(3) + "/f" + random.nextInt(4) + '.' +
+                                    extensions[random.nextInt(3)];
+                if (random.nextInt(3) == 0 && new File(gitWorkTree, path).exists()) {
+                    removeFromRemote(path);
+                } else {
+                    commitToRemote(path, "{\"a\": " + random.nextInt() + "}\r\n");
+                }
+            }
+            if (random.nextInt(5) == 0) {
+                pushToLocal(Change.ofTextUpsert("/target/local.txt", Integer.toString(round)));
+            }
+            assertThat(mirrorRemoteToLocal(mirror).mirrorStatus()).isEqualTo(MirrorStatus.SUCCESS);
+            assertLocalMatchesRemote("/target");
+        }
+    }
+
+    private void addFilesToRemote(String dir, int numFiles, int size) throws Exception {
+        for (int i = 0; i < numFiles; i++) {
+            final File file = new File(gitWorkTree, dir + '/' + i + ".txt");
+            file.getParentFile().mkdirs();
+            Files.write(file.toPath(), Strings.repeat(Integer.toString(i % 10), size).getBytes(UTF_8));
+        }
+        remoteGit.add().addFilepattern(dir).call();
+        remoteGit.commit().setMessage("Add " + dir).call();
+    }
+
+    private void pushToLocal(Change<?>... changes) {
+        pmExtension.executor().execute(
+                Command.push(Author.SYSTEM, projectName, REPO_FOO, Revision.HEAD, "Local change", "",
+                             Markup.PLAINTEXT, changes)).join();
+    }
+
+    private static CommandExecutor capturePushedPaths(List<List<String>> pushedPaths) {
+        return new CapturingCommandExecutor(pmExtension.executor(), new ArrayList<>()) {
+            @Override
+            public <T> CompletableFuture<T> execute(ExecutionContext ctx, Command<T> command) {
+                if (command instanceof AbstractPushCommand) {
+                    pushedPaths.add(((AbstractPushCommand<?>) command).changes().stream().map(Change::path)
+                                                                      .collect(Collectors.toList()));
+                }
+                return super.execute(ctx, command);
+            }
+        };
+    }
+
+    /**
+     * Compares the whole mirrored content with the working tree of the remote repository.
+     */
+    private void assertLocalMatchesRemote(String localPath) throws Exception {
+        final String prefix = "/".equals(localPath) ? "/" : localPath + '/';
+        final Map<String, String> expected = new HashMap<>();
+        try (Stream<Path> paths = Files.walk(gitWorkTree.toPath())) {
+            for (Path path : (Iterable<Path>) paths.filter(Files::isRegularFile)::iterator) {
+                final String relative = gitWorkTree.toPath().relativize(path).toString()
+                                                   .replace(File.separatorChar, '/');
+                if (!relative.startsWith(".git/")) {
+                    String content = new String(Files.readAllBytes(path), UTF_8).replace("\r", "");
+                    if (!content.isEmpty() && !content.endsWith("\n")) {
+                        content += '\n';
+                    }
+                    expected.put(prefix + relative, content);
+                }
+            }
+        }
+        final Map<String, String> actual = new HashMap<>();
+        localRepo.find(Revision.HEAD, prefix + "**").join().forEach((path, entry) -> {
+            if (entry.type() != EntryType.DIRECTORY && !path.endsWith("mirror_state.json")) {
+                actual.put(path, entry.rawContent());
+            }
+        });
+        assertThat(actual).isEqualTo(expected);
+    }
+
     private DefaultGitMirror newMirror(String localPath) {
         return newMirror(localPath, false);
     }
 
     private DefaultGitMirror newMirror(String localPath, boolean preserveRemoteCommitHistory) {
+        return newMirror("mirror-id", localPath, preserveRemoteCommitHistory);
+    }
+
+    private DefaultGitMirror newMirror(String mirrorId, String localPath,
+                                       boolean preserveRemoteCommitHistory) {
         return (DefaultGitMirror) new GitMirrorProvider().newMirror(
-                new MirrorContext("mirror-id", true, EVERY_MINUTE, MirrorDirection.REMOTE_TO_LOCAL,
+                new MirrorContext(mirrorId, true, EVERY_MINUTE, MirrorDirection.REMOTE_TO_LOCAL,
                                   Credential.NONE, localRepo, localPath, URI.create(gitUri), null, null,
                                   preserveRemoteCommitHistory, false, ImmutableMap.of()));
     }

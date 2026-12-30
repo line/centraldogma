@@ -401,6 +401,9 @@ class GitRepository implements Repository {
                 try {
                     // Recurse into a directory if necessary.
                     if (treeWalk.isSubtree()) {
+                        if (filter.hidesSubtree(treeWalk)) {
+                            continue;
+                        }
                         if (matches) {
                             // Add the directory itself to the result set if its path matches the pattern.
                             result.put(path, Entry.ofDirectory(normRevision, path));
@@ -525,8 +528,13 @@ class GitRepository implements Repository {
             // - Have more control on when iteration should be stopped.
             //   (A single Iterator.next() doesn't take long.)
             // - Clean up the internal map as early as possible.
-            final RevFilter filter = new TreeRevFilter(revWalk, AndTreeFilter.create(
-                    TreeFilter.ANY_DIFF, PathPatternFilter.of(pathPattern)));
+            // Every commit is returned for '/**' even if it only has the staged files of a mirror because
+            // the callers expect that every revision has a commit.
+            final PathPatternFilter pathPatternFilter = PathPatternFilter.of(pathPattern);
+            final RevFilter filter = new TreeRevFilter(
+                    revWalk, pathPatternFilter.matchesAll() ? TreeFilter.ANY_DIFF
+                                                            : AndTreeFilter.create(TreeFilter.ANY_DIFF,
+                                                                                   pathPatternFilter));
 
             // Search up to 1000 commits when maxCommits <= 100.
             // Search up to (maxCommits * 10) commits when 100 < maxCommits <= 1000.
@@ -665,8 +673,7 @@ class GitRepository implements Repository {
             return TreeFilter.ALL;
         }
 
-        final PathPatternFilter pathPatternFilter = PathPatternFilter.of(pathPattern);
-        return pathPatternFilter.matchesAll() ? TreeFilter.ALL : pathPatternFilter;
+        return PathPatternFilter.of(pathPattern);
     }
 
     @Override

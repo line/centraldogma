@@ -68,9 +68,18 @@ final class DefaultChangesApplier extends AbstractChangesApplier {
     int doApply(Revision unused, DirCache dirCache,
                 ObjectReader reader, ObjectInserter inserter) throws IOException {
         int numEdits = 0;
+        final PendingPathEdits pendingEdits = new PendingPathEdits(dirCache);
         // loop over the specified changes.
         for (Change<?> change : changes) {
             final String changePath = change.path().substring(1); // Strip the leading '/'.
+            if (addPendingEdit(pendingEdits, reader, change, changePath)) {
+                numEdits++;
+                continue;
+            }
+
+            // The change depends on the outcome of the previous ones.
+            pendingEdits.flush();
+
             final DirCacheEntry oldEntry = dirCache.getEntry(changePath);
             final byte[] oldContent = oldEntry != null ? reader.open(oldEntry.getObjectId()).getBytes()
                                                        : null;
@@ -144,12 +153,7 @@ final class DefaultChangesApplier extends AbstractChangesApplier {
                     break;
                 }
                 case REMOVE:
-                    if (oldEntry != null) {
-                        applyPathEdit(dirCache, new DeletePath(changePath));
-                        numEdits++;
-                        break;
-                    }
-
+                    // The removal of a file was handled by addPendingEdit().
                     // The path might be a directory.
                     if (applyDirectoryEdits(dirCache, changePath, null, change)) {
                         numEdits++;
@@ -281,7 +285,41 @@ final class DefaultChangesApplier extends AbstractChangesApplier {
                     break;
             }
         }
+        pendingEdits.flush();
         return numEdits;
+    }
+
+    /**
+     * Adds the specified change to the {@link PendingPathEdits} if it removes or renames a file.
+     *
+     * @return {@code false} if the change was not added and thus has to be applied separately
+     */
+    private static boolean addPendingEdit(PendingPathEdits pendingEdits, ObjectReader reader,
+                                          Change<?> change, String changePath) throws IOException {
+        switch (change.type()) {
+            case REMOVE:
+                if (pendingEdits.getEntry(changePath) == null) {
+                    return false;
+                }
+                pendingEdits.remove(changePath);
+                return true;
+            case RENAME: {
+                final DirCacheEntry oldEntry = pendingEdits.getEntry(changePath);
+                final String newPath = ((String) change.content()).substring(1); // Strip the leading '/'.
+                if (oldEntry == null || pendingEdits.getEntry(newPath) != null ||
+                    pendingEdits.mayOverlap(newPath)) {
+                    return false;
+                }
+                if (EntryType.guessFromPath(changePath) != EntryType.guessFromPath(newPath)) {
+                    validateRenameContent(changePath, newPath,
+                                          reader.open(oldEntry.getObjectId()).getBytes());
+                }
+                pendingEdits.rename(changePath, newPath, oldEntry);
+                return true;
+            }
+            default:
+                return false;
+        }
     }
 
     private static void validateRenameContent(String oldPath, String newPath, byte[] content) {
