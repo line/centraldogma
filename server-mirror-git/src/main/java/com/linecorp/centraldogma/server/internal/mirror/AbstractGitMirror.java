@@ -60,7 +60,9 @@ import org.eclipse.jgit.lib.RefUpdate.Result;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.FetchResult;
+import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.transport.RefSpec;
+import org.eclipse.jgit.transport.RemoteRefUpdate;
 import org.eclipse.jgit.transport.TagOpt;
 import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.treewalk.TreeWalk;
@@ -346,11 +348,26 @@ abstract class AbstractGitMirror extends AbstractMirror {
             }
         }
 
-        git.push()
-           .setRefSpecs(new RefSpec(headBranchRefName))
-           .setAtomic(true)
-           .setTimeout(GIT_TIMEOUT_SECS)
-           .call();
+        final Iterable<PushResult> pushResults = git.push()
+                                                    .setRefSpecs(new RefSpec(headBranchRefName))
+                                                    .setAtomic(true)
+                                                    .setTimeout(GIT_TIMEOUT_SECS)
+                                                    .call();
+        for (PushResult pushResult : pushResults) {
+            final RemoteRefUpdate update = pushResult.getRemoteUpdate(headBranchRefName);
+            if (update == null) {
+                throw new GitMirrorException(
+                        "Failed to push " + headBranchRefName + " to " + remoteUri() +
+                        ": missing remote ref update.");
+            }
+            final RemoteRefUpdate.Status status = update.getStatus();
+            if (status != RemoteRefUpdate.Status.OK && status != RemoteRefUpdate.Status.UP_TO_DATE) {
+                final String message = update.getMessage();
+                throw new GitMirrorException(
+                        "Failed to push " + headBranchRefName + " to " + remoteUri() +
+                        ": " + status + (message != null ? " (" + message + ')' : ""));
+            }
+        }
         return newMirrorResult(MirrorStatus.SUCCESS, description, triggeredTime);
     }
 

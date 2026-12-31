@@ -917,6 +917,10 @@ class LocalToRemoteGitMirrorTest {
         final Ref recreatedRef = git.getRepository().exactRef(R_HEADS + newBranch);
         assertThat(recreatedRef).isNotNull();
         final ObjectId recreatedCommitId = recreatedRef.getObjectId();
+        try (RevWalk revWalk = new RevWalk(git.getRepository())) {
+            final RevCommit recreatedCommit = revWalk.parseCommit(recreatedCommitId);
+            assertThat(recreatedCommit.getParentCount()).isZero();
+        }
         final byte[] stateBytes =
                 getFileContent(recreatedCommitId, '/' + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME);
         final MirrorState mirrorState = Jackson.readValue(stateBytes, MirrorState.class);
@@ -972,6 +976,10 @@ class LocalToRemoteGitMirrorTest {
                 final Ref recreatedRef = emptyGit.getRepository().exactRef(R_HEADS + Constants.MASTER);
                 assertThat(recreatedRef).isNotNull();
                 final ObjectId recreatedCommitId = recreatedRef.getObjectId();
+                try (RevWalk revWalk = new RevWalk(emptyGit.getRepository())) {
+                    final RevCommit recreatedCommit = revWalk.parseCommit(recreatedCommitId);
+                    assertThat(recreatedCommit.getParentCount()).isZero();
+                }
                 final byte[] stateBytes = GitTestUtil.getFileContent(
                         emptyGit, recreatedCommitId, '/' + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME);
                 final MirrorState mirrorState = Jackson.readValue(stateBytes, MirrorState.class);
