@@ -29,7 +29,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
@@ -61,7 +60,9 @@ import org.eclipse.jgit.lib.RefUpdate.Result;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
 import org.eclipse.jgit.transport.FetchResult;
+import org.eclipse.jgit.transport.PushResult;
 import org.eclipse.jgit.transport.RefSpec;
+import org.eclipse.jgit.transport.RemoteRefUpdate;
 import org.eclipse.jgit.transport.TagOpt;
 import org.eclipse.jgit.transport.URIish;
 import org.eclipse.jgit.treewalk.TreeWalk;
@@ -236,10 +237,12 @@ abstract class AbstractGitMirror extends AbstractMirror {
             GitWithAuth git, int maxNumFiles, long maxNumBytes, Instant triggeredTime)
             throws GitAPIException, IOException {
         // TODO(minwoox): Early return if the remote does not have any updates.
-        final Ref headBranchRef = getHeadBranchRef(git);
-        final String headBranchRefName = headBranchRef.getName();
+        final Collection<Ref> refs = lsRemote(git, !remoteBranch().isEmpty());
+        final String headBranchRefName = resolveHeadBranchRefName(refs);
+        final Ref headBranchRef = findOptionalRef(headBranchRefName, refs);
         // The head commit and its parent are needed to run the mirroring.
-        final ObjectId headCommitId = fetchRemoteHeadAndGetCommitId(git, headBranchRefName, 2);
+        final ObjectId headCommitId =
+                headBranchRef != null ? fetchRemoteHeadAndGetCommitId(git, headBranchRefName, 2) : null;
 
         final org.eclipse.jgit.lib.Repository gitRepository = git.getRepository();
         final String description;
@@ -247,21 +250,25 @@ abstract class AbstractGitMirror extends AbstractMirror {
              TreeWalk treeWalk = new TreeWalk(reader);
              RevWalk revWalk = new RevWalk(reader)) {
 
-            final RevCommit headCommit = revWalk.parseCommit(headCommitId);
             ObjectId previousCommitId = null;
-            if (headCommit.getParentCount() > 0) {
-                final RevCommit previousCommit = headCommit.getParent(0);
-                revWalk.parseHeaders(previousCommit);
-                previousCommitId = previousCommit.getId();
-            }
-
-            // Prepare to traverse the tree. We can get the tree ID by parsing the object ID.
-            final ObjectId headTreeId = revWalk.parseTree(headCommitId).getId();
-            treeWalk.reset(headTreeId);
-
+            ObjectId headTreeId = null;
             final String mirrorStatePath = remotePath() + LOCAL_TO_REMOTE_MIRROR_STATE_FILE_NAME;
             final Revision localHead = localRepo().normalizeNow(Revision.HEAD);
-            final MirrorState oldMirrorState = remoteCurrentMirrorState(reader, treeWalk, mirrorStatePath);
+            MirrorState oldMirrorState = null;
+
+            if (headCommitId != null) {
+                final RevCommit headCommit = revWalk.parseCommit(headCommitId);
+                if (headCommit.getParentCount() > 0) {
+                    final RevCommit previousCommit = headCommit.getParent(0);
+                    revWalk.parseHeaders(previousCommit);
+                    previousCommitId = previousCommit.getId();
+                }
+
+                // Prepare to traverse the tree. We can get the tree ID by parsing the object ID.
+                headTreeId = revWalk.parseTree(headCommitId).getId();
+                treeWalk.reset(headTreeId);
+                oldMirrorState = remoteCurrentMirrorState(reader, treeWalk, mirrorStatePath);
+            }
 
             // Use previousCommitId because a mirroring task itself will create a new commit.
             final MirrorDecision mirrorDecision = shouldRunLocalToRemote(oldMirrorState, localHead,
@@ -275,20 +282,22 @@ abstract class AbstractGitMirror extends AbstractMirror {
                 return newMirrorResult(MirrorStatus.UP_TO_DATE, description, triggeredTime);
             }
 
-            // Reset to traverse the tree from the first.
-            treeWalk.reset(headTreeId);
-
             // The staging area that keeps the entries of the new tree.
             // It starts with the entries of the tree at the current head and then this method will apply
             // the requested changes to build the new tree.
             final DirCache dirCache = DirCache.newInCore();
-            final DirCacheBuilder builder = dirCache.builder();
-            builder.addTree(EMPTY_BYTE, 0, reader, headTreeId);
-            builder.finish();
+            if (headTreeId != null) {
+                // Reset to traverse the tree from the first.
+                treeWalk.reset(headTreeId);
+                final DirCacheBuilder builder = dirCache.builder();
+                builder.addTree(EMPTY_BYTE, 0, reader, headTreeId);
+                builder.finish();
+            }
 
             try (ObjectInserter inserter = gitRepository.newObjectInserter()) {
                 final boolean hasChanges = addModifiedEntryToCache(localHead, dirCache, reader, inserter,
-                                                                   treeWalk, maxNumFiles, maxNumBytes);
+                                                                   headTreeId != null ? treeWalk : null,
+                                                                   maxNumFiles, maxNumBytes);
                 if (mirrorDecision == MirrorDecision.COMPARE_AND_RUN && !hasChanges) {
                     description = String.format(
                             "The remote repository '%s' already at %s. Local repository: '%s/%s'",
@@ -299,11 +308,13 @@ abstract class AbstractGitMirror extends AbstractMirror {
 
                 // Add the mirror state file.
                 final String configHash = hashString();
-                final MirrorState newMirrorState = new MirrorState(localHead.text(),
-                                                                   headCommitId.name(),
-                                                                   localHead.text(),
-                                                                   MirrorDirection.LOCAL_TO_REMOTE,
-                                                                   configHash);
+                // Use zeroId when creating a root commit so the next run does not treat null as legacy state.
+                final MirrorState newMirrorState = new MirrorState(
+                        localHead.text(),
+                        headCommitId != null ? headCommitId.name() : ObjectId.zeroId().name(),
+                        localHead.text(),
+                        MirrorDirection.LOCAL_TO_REMOTE,
+                        configHash);
                 applyPathEdit(
                         dirCache, new InsertText(mirrorStatePath.substring(1), // Strip the leading '/'.
                                                  inserter,
@@ -316,14 +327,47 @@ abstract class AbstractGitMirror extends AbstractMirror {
             final ObjectId nextCommitId =
                     commit(gitRepository, dirCache, headCommitId, summary);
             logger.info(summary);
-            updateRef(gitRepository, revWalk, headBranchRefName, nextCommitId);
+            if (headBranchRef == null) {
+                // Overwrite any stale cached ref left by a failed push or a deleted remote branch.
+                // The push below remains non-force.
+                final RefUpdate refUpdate = gitRepository.updateRef(headBranchRefName);
+                refUpdate.setNewObjectId(nextCommitId);
+                refUpdate.setForceUpdate(true);
+                final Result res = refUpdate.update(revWalk);
+                switch (res) {
+                    case NEW:
+                    case FAST_FORWARD:
+                    case FORCED:
+                    case NO_CHANGE:
+                        break;
+                    default:
+                        throw new StorageException("unexpected refUpdate state: " + res);
+                }
+            } else {
+                updateRef(gitRepository, revWalk, headBranchRefName, nextCommitId);
+            }
         }
 
-        git.push()
-           .setRefSpecs(new RefSpec(headBranchRefName))
-           .setAtomic(true)
-           .setTimeout(GIT_TIMEOUT_SECS)
-           .call();
+        final Iterable<PushResult> pushResults = git.push()
+                                                    .setRefSpecs(new RefSpec(headBranchRefName))
+                                                    .setAtomic(true)
+                                                    .setTimeout(GIT_TIMEOUT_SECS)
+                                                    .call();
+        for (PushResult pushResult : pushResults) {
+            final RemoteRefUpdate update = pushResult.getRemoteUpdate(headBranchRefName);
+            if (update == null) {
+                throw new GitMirrorException(
+                        "Failed to push " + headBranchRefName + " to " + remoteUri() +
+                        ": missing remote ref update.");
+            }
+            final RemoteRefUpdate.Status status = update.getStatus();
+            if (status != RemoteRefUpdate.Status.OK && status != RemoteRefUpdate.Status.UP_TO_DATE) {
+                final String message = update.getMessage();
+                throw new GitMirrorException(
+                        "Failed to push " + headBranchRefName + " to " + remoteUri() +
+                        ": " + status + (message != null ? " (" + message + ')' : ""));
+            }
+        }
         return newMirrorResult(MirrorStatus.SUCCESS, description, triggeredTime);
     }
 
@@ -670,29 +714,28 @@ abstract class AbstractGitMirror extends AbstractMirror {
     }
 
     private Ref getHeadBranchRef(GitWithAuth git) throws GitAPIException {
+        final Collection<Ref> refs = lsRemote(git, !remoteBranch().isEmpty());
+        final String headBranchRefName = resolveHeadBranchRefName(refs);
+        final Ref headBranchRef = findOptionalRef(headBranchRefName, refs);
+        if (headBranchRef != null) {
+            return headBranchRef;
+        }
+        throw new GitMirrorException("Remote does not have " + headBranchRefName + " branch. remote: " +
+                                     git.remoteUri());
+    }
+
+    private String resolveHeadBranchRefName(Collection<Ref> refs) {
         if (!remoteBranch().isEmpty()) {
-            final String headBranchRefName = Constants.R_HEADS + remoteBranch();
-            final Collection<Ref> refs = lsRemote(git, true);
-            return findHeadBranchRef(git, headBranchRefName, refs);
+            return Constants.R_HEADS + remoteBranch();
         }
 
         // Otherwise, we need to figure out which branch we should fetch.
-        // Fetch the remote reference list to determine the default branch.
-        final Collection<Ref> refs = lsRemote(git, false);
-
         // Find and resolve 'HEAD' reference, which leads us to the default branch.
-        final Optional<String> headRefNameOptional = refs.stream()
-                                                         .filter(ref -> Constants.HEAD.equals(ref.getName()))
-                                                         .map(ref -> ref.getTarget().getName())
-                                                         .findFirst();
-        final String headBranchRefName;
-        if (headRefNameOptional.isPresent()) {
-            headBranchRefName = headRefNameOptional.get();
-        } else {
-            // We should not reach here, but if we do, fall back to 'refs/heads/master'.
-            headBranchRefName = HEAD_REF_MASTER;
-        }
-        return findHeadBranchRef(git, headBranchRefName, refs);
+        return refs.stream()
+                   .filter(ref -> Constants.HEAD.equals(ref.getName()))
+                   .map(ref -> ref.getTarget().getName())
+                   .findFirst()
+                   .orElse(HEAD_REF_MASTER);
     }
 
     private static Collection<Ref> lsRemote(GitWithAuth git,
@@ -704,15 +747,12 @@ abstract class AbstractGitMirror extends AbstractMirror {
                   .call();
     }
 
-    private static Ref findHeadBranchRef(GitWithAuth git, String headBranchRefName, Collection<Ref> refs) {
-        final Optional<Ref> headBranchRef = refs.stream()
-                                                .filter(ref -> headBranchRefName.equals(ref.getName()))
-                                                .findFirst();
-        if (headBranchRef.isPresent()) {
-            return headBranchRef.get();
-        }
-        throw new GitMirrorException("Remote does not have " + headBranchRefName + " branch. remote: " +
-                                     git.remoteUri());
+    @Nullable
+    private static Ref findOptionalRef(String headBranchRefName, Collection<Ref> refs) {
+        return refs.stream()
+                   .filter(ref -> headBranchRefName.equals(ref.getName()))
+                   .findFirst()
+                   .orElse(null);
     }
 
     private static String generateCommitDetail(RevCommit headCommit) {
@@ -894,13 +934,13 @@ abstract class AbstractGitMirror extends AbstractMirror {
     }
 
     private boolean addModifiedEntryToCache(Revision localHead, DirCache dirCache, ObjectReader reader,
-                                            ObjectInserter inserter, TreeWalk treeWalk,
+                                            ObjectInserter inserter, @Nullable TreeWalk treeWalk,
                                             int maxNumFiles, long maxNumBytes) throws IOException {
         final Map<String, Entry<?>> localHeadEntries = localHeadEntries(localHead);
         long numFiles = 0;
         long numBytes = 0;
         boolean hasChanges = false;
-        while (treeWalk.next()) {
+        while (treeWalk != null && treeWalk.next()) {
             final FileMode fileMode = treeWalk.getFileMode();
             final String pathString = treeWalk.getPathString();
             final String remoteFilePath = '/' + pathString;
@@ -1067,7 +1107,7 @@ abstract class AbstractGitMirror extends AbstractMirror {
     }
 
     private static ObjectId commit(org.eclipse.jgit.lib.Repository gitRepository, DirCache dirCache,
-                                   ObjectId headCommitId, String message) throws IOException {
+                                   @Nullable ObjectId headCommitId, String message) throws IOException {
         try (ObjectInserter inserter = gitRepository.newObjectInserter()) {
             // flush the current index to repository and get the result tree object id.
             final ObjectId nextTreeId = dirCache.writeTree(inserter);
@@ -1082,7 +1122,9 @@ abstract class AbstractGitMirror extends AbstractMirror {
             commitBuilder.setCommitter(personIdent);
             commitBuilder.setTreeId(nextTreeId);
             commitBuilder.setEncoding(UTF_8);
-            commitBuilder.setParentId(headCommitId);
+            if (headCommitId != null) {
+                commitBuilder.setParentId(headCommitId);
+            }
             commitBuilder.setMessage(message);
 
             final ObjectId nextCommitId = inserter.insert(commitBuilder);
